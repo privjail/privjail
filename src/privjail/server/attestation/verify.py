@@ -1,5 +1,8 @@
 """verify.py -- verifier-side: verify a TDX ECDSA quote (v4).
 
+No longer used by the key server, which checks quotes with go-tdx-guest's
+`check` tool instead (see check.py); kept for reference.
+
 Same steps as go-tdx-guest's verify.go verifyQuote() minus the parts that
 need live Intel PCS collateral (no TCB-status / revocation checks):
   1. sha256(Header||TdQuoteBody) matches the quote signature under the
