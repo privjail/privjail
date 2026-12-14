@@ -1,14 +1,37 @@
 """keyserver.py -- holds one gocryptfs password per encrypted directory and
-releases it only to a granted user whose request comes from a genuine TDX VM.
+releases it only to a granted user whose request comes from a genuine TDX VM
+running the expected gateway image.
 
 Directories are identified by their absolute path on the gateway.
 
-State (in --state-dir, default ~/privjail-ks; owner-only), both re-read on
+State (in --state-dir, default ~/privjail-ks; owner-only), all re-read on
 every request, so edits apply immediately; '#' starts a comment:
   passwords    "<path> <password>" per line: the gocryptfs password of the
                encrypted directory at <path>
   grants       "<user> <path>" per line: <user> may mount <path>
                (maintained by privjail-admin grant/revoke)
+  expected     "<name> <hex>" per line, one line for each of td_attributes,
+               mr_td, rtmr0, rtmr1, rtmr2, rtmr3: the measured values of the
+               gateway image this key server trusts (written by hand)
+
+Attestation: the quote is checked by go-tdx-guest's `check` tool (v0.3.1, at
+--check-bin) against the nonce and the expected values; see
+attestation/check.py.
+
+Setup, on this host (until both are done, every request is refused):
+  1. Install check where --check-bin points:
+       go install github.com/google/go-tdx-guest/tools/check@v0.3.1
+     It fetches TCB info and CRLs from Intel (api.trustedservices.intel.com)
+     on every request, so this host must be able to reach it.
+  2. Register the expected values, from a quote of the gateway image to trust:
+       gateway:   head -c 64 /dev/zero | sudo <bin>/privjail-get-quote > quote.bin
+       this host: <check-bin> -in quote.bin -get_collateral=true -check_crl=true
+                  (must exit 0), then write the six lines to <state-dir>/expected:
+                  python -c 'import sys; from privjail.server.attestation.check import measurements as m; [print(k, v) for k, v in m(open(sys.argv[1], "rb").read()).items()]' quote.bin
+     td_attributes must have bit 0 (DEBUG) clear: its first two hex digits
+     form an even number. Redo step 2 whenever the gateway's firmware, boot
+     loader, kernel or kernel command line changes: the measured values change
+     with them.
 
 Who is asking: clients reach this server only through an ssh tunnel into
 this host (`ssh -L ...:localhost:<port> <key server>`, restricted by
@@ -33,12 +56,13 @@ import socket
 import sys
 
 from privjail.dirspec import path_error
+from privjail.server.attestation.check import EXPECTED_NAMES, TdxCheckError, check_quote
 from privjail.server.attestation.net import recv_frame, send_frame
 from privjail.server.attestation.quote import REPORTDATA_LEN
-from privjail.server.attestation.verify import TdxVerifyError, verify_quote
 
 DEFAULT_PORT = 9443
 DEFAULT_STATE_DIR = "~/privjail-ks"
+DEFAULT_CHECK_BIN = "~/go/bin/check"   # where `go install` puts go-tdx-guest's check
 MAX_QUOTE_LEN = 64 * 1024
 MAX_PATH_LEN = 4096
 
@@ -89,7 +113,7 @@ def refuse(conn: socket.socket, who: str, message: str) -> None:
     send_frame(conn, message.encode())
 
 
-def handle_client(conn: socket.socket, root_pem_path: str, state_dir: str) -> None:
+def handle_client(conn: socket.socket, root_pem_path: str, check_bin: str, state_dir: str) -> None:
     uid = peer_uid(conn)
     try:
         user = pwd.getpwuid(uid).pw_name if uid is not None else None
@@ -113,6 +137,9 @@ def handle_client(conn: socket.socket, root_pem_path: str, state_dir: str) -> No
     passwords = dict(read_pairs(os.path.join(state_dir, "passwords")))
     if dirpath not in passwords:
         return refuse(conn, who, f"no password registered for {dirpath}")
+    expected = dict(read_pairs(os.path.join(state_dir, "expected")))
+    if any(name not in expected for name in EXPECTED_NAMES):
+        return refuse(conn, who, "no expected measurements registered on the key server")
 
     nonce = os.urandom(REPORTDATA_LEN)
     print(f"[keyserver] {who}: granted, issuing nonce challenge")
@@ -125,8 +152,8 @@ def handle_client(conn: socket.socket, root_pem_path: str, state_dir: str) -> No
         return
 
     try:
-        verify_quote(quote, root_pem_path, nonce)
-    except TdxVerifyError as e:
+        check_quote(quote, root_pem_path, nonce, expected, check_bin)
+    except TdxCheckError as e:
         print(f"[keyserver] {who}: attestation FAILED: {e}", file=sys.stderr)
         conn.sendall(b"\x00")
         send_frame(conn, b"attestation failed")
@@ -138,17 +165,18 @@ def handle_client(conn: socket.socket, root_pem_path: str, state_dir: str) -> No
     send_frame(conn, secret)
 
 
-def run(port: int, host: str, root_pem_path: str, state_dir: str) -> None:
+def run(port: int, host: str, root_pem_path: str, check_bin: str, state_dir: str) -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as lsock:
         lsock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         lsock.bind((host, port))
         lsock.listen(8)
-        print(f"[keyserver] listening on {host}:{port} (state={state_dir}, root={root_pem_path})")
+        print(f"[keyserver] listening on {host}:{port} (state={state_dir}, root={root_pem_path}, "
+              f"check={check_bin})")
         while True:
             conn, _ = lsock.accept()
             with conn:
                 try:
-                    handle_client(conn, root_pem_path, state_dir)
+                    handle_client(conn, root_pem_path, check_bin, state_dir)
                 except OSError as e:
                     print(f"[keyserver] connection error: {e}", file=sys.stderr)
 
@@ -162,11 +190,14 @@ def main() -> None:
                         help="IPv4 loopback address to listen on (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"port to listen on (default: {DEFAULT_PORT})")
     parser.add_argument("--root-pem", default=None, help="trusted root CA cert (default: bundled Intel SGX root)")
+    parser.add_argument("--check-bin", default=DEFAULT_CHECK_BIN,
+                        help=f"go-tdx-guest's check tool, v0.3.1 (default: {DEFAULT_CHECK_BIN})")
     parser.add_argument("--state-dir", default=DEFAULT_STATE_DIR,
-                        help=f"directory holding passwords and grants (default: {DEFAULT_STATE_DIR})")
+                        help=f"directory holding passwords, grants and expected (default: {DEFAULT_STATE_DIR})")
     args = parser.parse_args()
 
-    run(args.port, args.host, args.root_pem or _default_root_pem(), os.path.expanduser(args.state_dir))
+    run(args.port, args.host, args.root_pem or _default_root_pem(), os.path.expanduser(args.check_bin),
+        os.path.expanduser(args.state_dir))
 
 
 if __name__ == "__main__":
