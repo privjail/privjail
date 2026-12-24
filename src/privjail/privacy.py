@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import contextlib
+import sys
 from collections.abc import Iterator, Sequence
 from typing import Any, TypeVar, overload
 
@@ -115,7 +116,9 @@ def _dp_context(prisoners       : P | Sequence[P],
     if remote_connected():
         from .pandas.dataframe import PrivDataFrame
 
-        from .jax.array import PrivArray as JaxPrivArray
+        # JAX arrays exist only if the optional JAX backend is loaded.
+        jax_array = sys.modules.get("privjail.jax.array")
+        JaxPrivArray = jax_array.PrivArray if jax_array is not None else None
 
         accountant_type_lower = accountant_type.lower()
         rdp_enter: Any = _rdp_enter_tuple_impl
@@ -124,7 +127,7 @@ def _dp_context(prisoners       : P | Sequence[P],
         if all(isinstance(term, PrivDataFrame) for term in prisoner_list):
             zcdp_enter = _zcdp_enter_dataframe_tuple_impl
             exit_context = _accountant_exit_dataframe_tuple_impl
-        elif all(isinstance(term, JaxPrivArray) for term in prisoner_list):
+        elif JaxPrivArray is not None and all(isinstance(term, JaxPrivArray) for term in prisoner_list):
             from .jax import privacy as jax_privacy
 
             rdp_enter = jax_privacy.rdp_enter_impl

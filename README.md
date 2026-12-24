@@ -80,7 +80,9 @@ decides what can be loaded.
 
 `privjail.jax` runs JAX computations, including `jax.jit`-compiled
 training steps, on private arrays, e.g. for DP-SGD
-([`examples/dpsgd_jax.py`](examples/dpsgd_jax.py)):
+([`examples/dpsgd_jax.py`](examples/dpsgd_jax.py)). It needs the optional
+`jax` extra (`pip install "privjail[jax]"`; the development environment
+includes it):
 
 ```sh
 uv run python examples/download_dataset_mnist.py
