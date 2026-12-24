@@ -105,6 +105,7 @@ from .mechanism import (
     laplace_mechanism,
 )
 from . import extra
+from .session import Session, LaunchError, local_session, connect_session, spawn_session, gateway_session, shutdown_remote_server
 from .pandas import functions as _pandas_functions  # noqa: F401
 from .pandas.io import read_csv as _pandas_read_csv  # noqa: F401
 
@@ -121,6 +122,13 @@ def normalize(arr, ord: int = 2):  # noqa: ANN001, ANN201
     return arr.normalize(ord=ord)
 
 __all__ = [
+    "LaunchError",
+    "Session",
+    "connect_session",
+    "gateway_session",
+    "local_session",
+    "shutdown_remote_server",
+    "spawn_session",
     "Accountant",
     "AlignmentMismatchError",
     "AggBound",

@@ -490,7 +490,7 @@ def test_privjail_ndarray_reshape_priv_dim_int_over_egrpc(tmp_path: Path) -> Non
     )
     port = _unused_localhost_port()
     server = subprocess.Popen(
-        _privjail_server_command(port, datasets=datasets),
+        _privjail_server_command(port, root=datasets),
         cwd=PROJECT_ROOT,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

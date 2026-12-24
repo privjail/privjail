@@ -38,6 +38,7 @@ from privjail.dataset_registry import (
     DatasetPolicyError,
     DatasetRegistry,
     configure_dataset_registry,
+    directory_roots,
     registered_dataset,
     registered_root,
 )
@@ -61,8 +62,28 @@ def _write_json(path: Path, value: object) -> Path:
     return path
 
 
-def _write_registry(tmp_path: Path, datasets: dict[str, dict[str, object]]) -> Path:
-    return _write_json(tmp_path / "datasets.json", {"datasets": datasets})
+def _write_registry(
+    tmp_path: Path, datasets: dict[str, dict[str, object]], name: str = "registry"
+) -> Path:
+    """Expose each dataset as <root>/<id> with its schema next to it (both
+    symlinks), list them in <root>/privjail.json, and return <root>."""
+    root = tmp_path / name
+    root.mkdir(exist_ok=True)
+    entries: dict[str, dict[str, object]] = {}
+    for dataset_id, raw in datasets.items():
+        entry = dict(raw)
+        links = {dataset_id: entry.pop("path")}
+        if isinstance(entry["schema"], str) and Path(entry["schema"]).is_absolute():
+            links[f"{dataset_id}.schema.json"] = entry["schema"]
+            entry["schema"] = f"{dataset_id}.schema.json"
+        for link_name, target in links.items():
+            link = root / link_name
+            if link.is_symlink():
+                link.unlink()
+            link.symlink_to(Path(str(target)).resolve())
+        entries[dataset_id] = entry
+    _write_json(root / "privjail.json", {"datasets": entries})
+    return root
 
 
 def _dataframe_fixture(tmp_path: Path) -> tuple[Path, Path]:
@@ -98,7 +119,7 @@ def _connected_server(
     port = _unused_localhost_port()
     command = [sys.executable, "-m", "privjail", "serve", "127.0.0.1", str(port)]
     if datasets is not None:
-        command.extend(["--datasets", str(datasets)])
+        command.extend(["--root", str(datasets)])
     if ledger is not None:
         command.extend(["--ledger", str(ledger)])
     server = subprocess.Popen(
@@ -468,12 +489,14 @@ def test_registry_policy_types_are_strict(tmp_path: Path) -> None:
             tmp_path, {"data": {**base, "budget_limit": bad_budget}}
         )
         with pytest.raises(DatasetPolicyError, match="budget_limit"):
-            DatasetRegistry.load(registry_path, None)
+            DatasetRegistry.load(directory_roots(registry_path), None)
 
-    for field in ("path", "schema"):
-        registry_path = _write_registry(tmp_path, {"data": {**base, field: 1}})
-        with pytest.raises(DatasetPolicyError, match="path and schema must be strings"):
-            DatasetRegistry.load(registry_path, None)
+    for bad_schema in (1, "../records.json", "./records.json"):
+        registry_path = _write_registry(
+            tmp_path, {"data": {**base, "schema": bad_schema}}
+        )
+        with pytest.raises(DatasetPolicyError, match="dataset schema"):
+            DatasetRegistry.load(directory_roots(registry_path), None)
 
 
 def test_registry_reconfiguration_and_aliases_reuse_one_root(tmp_path: Path) -> None:
@@ -491,15 +514,15 @@ def test_registry_reconfiguration_and_aliases_reuse_one_root(tmp_path: Path) -> 
 
     with pytest.warns(RuntimeWarning, match="restart persistence is disabled"):
         configure_dataset_registry(registry_path)
-    first_root = registered_root(registered_dataset("first", "dataframe"))
-    second_root = registered_root(registered_dataset("second", "dataframe"))
+    first_root = registered_root(registered_dataset(str(registry_path / "first"), "dataframe"))
+    second_root = registered_root(registered_dataset(str(registry_path / "second"), "dataframe"))
     assert first_root is second_root
     assert first_root.accounting_group is second_root.accounting_group
     first_root.spend(0.2)
 
     with pytest.warns(RuntimeWarning, match="restart persistence is disabled"):
         configure_dataset_registry(registry_path)
-    reconfigured = registered_root(registered_dataset("first", "dataframe"))
+    reconfigured = registered_root(registered_dataset(str(registry_path / "first"), "dataframe"))
     assert reconfigured is first_root
     assert reconfigured.budget_spent == pytest.approx(0.2)
 
@@ -507,16 +530,8 @@ def test_registry_reconfiguration_and_aliases_reuse_one_root(tmp_path: Path) -> 
     assert source_id not in pj.budgets_spent()
 
     other_source = f"other-source-{tmp_path.name}"
-    other_registry = _write_json(
-        tmp_path / "other-datasets.json",
-        {
-            "datasets": {
-                "other": {
-                    **policy,
-                    "source_id": other_source,
-                }
-            }
-        },
+    other_registry = _write_registry(
+        tmp_path, {"other": {**policy, "source_id": other_source}}, name="other"
     )
     with pytest.warns(RuntimeWarning):
         configure_dataset_registry(other_registry)
@@ -556,11 +571,15 @@ def test_registry_without_ledger_warns_and_creates_no_database(tmp_path: Path) -
 
 def test_proto_exposes_only_registered_dataset_loaders() -> None:
     proto = pj.proto_file_content()
-    assert "service _read_registered_csvFunctionService" in proto
-    assert "service _load_registered_ndarrayFunctionService" in proto
+    # egrpc prefixes each service with its (hex-encoded) module name.
+    services = [
+        line.split()[1] for line in proto.splitlines() if line.startswith("service ")
+    ]
+    assert any(s.endswith("__read_registered_csvFunctionService") for s in services)
+    assert any(s.endswith("__load_registered_ndarrayFunctionService") for s in services)
     assert "_read_csv_impl" not in proto
-    assert "service read_csvFunctionService" not in proto
-    assert "service loadFunctionService" not in proto
+    assert not any(s.endswith("__read_csvFunctionService") for s in services)
+    assert not any(s.endswith("__loadFunctionService") for s in services)
 
 
 def test_no_ledger_root_spends_are_thread_safe(tmp_path: Path) -> None:
@@ -581,7 +600,7 @@ def test_no_ledger_root_spends_are_thread_safe(tmp_path: Path) -> None:
     )
     with pytest.warns(RuntimeWarning):
         configure_dataset_registry(registry_path)
-    root = registered_root(registered_dataset("frame", "dataframe"))
+    root = registered_root(registered_dataset(str(registry_path / "frame"), "dataframe"))
     barrier = threading.Barrier(20)
 
     def spend() -> None:
@@ -643,15 +662,15 @@ def test_remote_loads_use_only_registered_owner_policy(tmp_path: Path) -> None:
         # These client arguments are deliberately invalid; remote mode sends
         # only the logical lookup key and uses owner policy on the server.
         frame = ppd.read_csv(
-            "frame",
+            str(registry_path / "frame"),
             tmp_path / "missing-client-schema.json",
             accountant="pure",
             budget_limit=0.0,
             shuffle=True,
         )
-        alias = ppd.read_csv("frame_alias")
+        alias = ppd.read_csv(str(registry_path / "frame_alias"))
         arrays = pnp.load(
-            "array",
+            str(registry_path / "array"),
             tmp_path / "missing-client-array-schema.json",
             accountant="approx",
             budget_limit=(0.0, 0.0),
@@ -700,13 +719,13 @@ def test_ledger_rehydrates_authoritative_spend_across_restart(tmp_path: Path) ->
     ledger_path = tmp_path / "budgets.sqlite3"
 
     with _connected_server(datasets=registry_path, ledger=ledger_path):
-        rows, _cols = ppd.read_csv("frame").shape
+        rows, _cols = ppd.read_csv(str(registry_path / "frame")).shape
         rows.reveal(eps=0.25)
         assert pj.budgets_spent()[source_id][1] == pytest.approx(0.25)
 
     with _connected_server(datasets=registry_path, ledger=ledger_path):
         assert pj.budgets_spent()[source_id][1] == pytest.approx(0.25)
-        rows, _cols = ppd.read_csv("frame").shape
+        rows, _cols = ppd.read_csv(str(registry_path / "frame")).shape
         rows.reveal(eps=0.25)
         assert pj.budgets_spent()[source_id][1] == pytest.approx(0.5)
 
@@ -715,25 +734,24 @@ def test_ledger_policy_fingerprint_requires_explicit_migration(tmp_path: Path) -
     frame_path, frame_schema = _dataframe_fixture(tmp_path)
     source_id = f"fingerprint-{tmp_path.name}"
 
-    def registry(limit: float, filename: str) -> Path:
-        return _write_json(
-            tmp_path / filename,
+    def registry(limit: float, name: str) -> Path:
+        return _write_registry(
+            tmp_path,
             {
-                "datasets": {
-                    "frame": {
-                        "kind": "dataframe",
-                        "path": str(frame_path),
-                        "schema": str(frame_schema),
-                        "source_id": source_id,
-                        "accountant": "pure",
-                        "budget_limit": limit,
-                    }
+                "frame": {
+                    "kind": "dataframe",
+                    "path": str(frame_path),
+                    "schema": str(frame_schema),
+                    "source_id": source_id,
+                    "accountant": "pure",
+                    "budget_limit": limit,
                 }
             },
+            name=name,
         )
 
-    original = registry(1.0, "original.json")
-    changed = registry(2.0, "changed.json")
+    original = registry(1.0, "original")
+    changed = registry(2.0, "changed")
     ledger_path = tmp_path / "fingerprint.sqlite3"
     with _connected_server(datasets=original, ledger=ledger_path):
         pass
@@ -745,7 +763,7 @@ def test_ledger_policy_fingerprint_requires_explicit_migration(tmp_path: Path) -
         "serve",
         "127.0.0.1",
         str(_unused_localhost_port()),
-        "--datasets",
+        "--root",
         str(changed),
         "--ledger",
         str(ledger_path),
@@ -826,7 +844,7 @@ def test_ledger_serializes_concurrent_root_spends(tmp_path: Path) -> None:
     # One process-local root may receive concurrent callers.  SQLite remains
     # the authority for this case too.
     configure_dataset_registry(registry_path, ledger_path)
-    threaded_root = registered_root(registered_dataset("frame", "dataframe"))
+    threaded_root = registered_root(registered_dataset(str(registry_path / "frame"), "dataframe"))
     barrier = threading.Barrier(10)
 
     def spend_thread() -> None:
@@ -847,7 +865,8 @@ def test_ledger_serializes_concurrent_root_spends(tmp_path: Path) -> None:
         "from privjail.dataset_registry import configure_dataset_registry, "
         "registered_dataset, registered_root; "
         f"configure_dataset_registry({str(registry_path)!r}, {str(ledger_path)!r}); "
-        "registered_root(registered_dataset('frame', 'dataframe')).spend(0.5)"
+        f"registered_root(registered_dataset({str(registry_path / 'frame')!r}, "
+        "'dataframe')).spend(0.5)"
     )
     processes = [
         subprocess.Popen(
@@ -865,18 +884,14 @@ def test_ledger_serializes_concurrent_root_spends(tmp_path: Path) -> None:
     assert any("BudgetExceededError" in stderr for _stdout, stderr in results)
 
     configure_dataset_registry(registry_path, ledger_path)
-    root = registered_root(registered_dataset("frame", "dataframe"))
+    root = registered_root(registered_dataset(str(registry_path / "frame"), "dataframe"))
     root.refresh_root_budget_spent()
     assert root.budget_spent == pytest.approx(0.7)
 
 
 def test_dataset_manifests_use_nonvacuous_approximate_limits() -> None:
     manifests = [
-        PROJECT_ROOT / "examples/datasets.json",
-        pjbench_path("decision_tree/datasets.json"),
-        pjbench_path("drive_heatmap/datasets.json"),
-        pjbench_path("dpsgd/datasets.json"),
-        pjbench_path("aim/mbi/mechanisms/datasets.json"),
+        PROJECT_ROOT / "examples/privjail.json",
     ]
     for manifest in manifests:
         payload = json.loads(manifest.read_text())

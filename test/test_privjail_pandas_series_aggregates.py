@@ -494,7 +494,7 @@ def test_privaggseries_max_reveal_over_egrpc(tmp_path: Path) -> None:
     )
     port = _unused_localhost_port()
     server = subprocess.Popen(
-        _privjail_server_command(port, datasets=datasets_path),
+        _privjail_server_command(port, root=datasets_path),
         cwd=PROJECT_ROOT,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -590,7 +590,7 @@ def test_privint_addition_and_argmax_over_egrpc(tmp_path: Path) -> None:
     )
     port = _unused_localhost_port()
     server = subprocess.Popen(
-        _privjail_server_command(port, datasets=datasets_path),
+        _privjail_server_command(port, root=datasets_path),
         cwd=PROJECT_ROOT,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

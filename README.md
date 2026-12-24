@@ -25,12 +25,18 @@ uv run python examples/basic_query.py --eps 1.0
 ```
 
 Custom local files can be supplied with `--data-path` and `--schema-path`.
-For process isolation, start the server with the owner-controlled dataset
-registry:
+
+### Process isolation
+
+For untrusted analysts, the data stays in a separate server process. The
+data owner lists the files that may be loaded, with their schemas and
+budgets, in a `privjail.json` placed in the data directory (see
+[`examples/privjail.json`](examples/privjail.json)); paths are relative to
+that directory, and files not listed cannot be loaded. Start the server on
+the directory:
 
 ```sh
-uv run python -m privjail serve localhost 12345 \
-  --datasets examples/datasets.json
+uv run python -m privjail serve localhost 12345 --root examples
 ```
 
 Run the client in another terminal:
@@ -40,10 +46,35 @@ uv run python examples/basic_query.py --eps 1.0 \
   --remote --host localhost --port 12345
 ```
 
-Remote clients pass the registered dataset ID (`adult_train`); the server
-keeps the data and schema paths under owner control. Add
-`--ledger budgets.sqlite3` to persist source budgets across server restarts.
-Without a ledger, budget state lasts for the server process only.
+In remote mode, the schema and budget arguments of `read_csv` and `load`
+are ignored; the server's `privjail.json` decides them. Budgets are named
+by the file's path on the server unless `privjail.json` gives a
+`source_id`. Add `--ledger budgets.sqlite3` to keep budgets spent across
+server restarts; without a ledger, budget state lasts for the server
+process only. A `privjail.json` whose policy changes while a ledger already
+records the file makes the server refuse to start until the ledger is
+migrated.
+
+### Sessions
+
+`privjail.Session` launches and connects to the server in one place, and
+makes a server directory `R` appear to `read_csv` and `load` as an empty
+local directory `L` (`mounts={R: L}`), so the same analysis code runs in
+every mode:
+
+```python
+import privjail as pj
+import privjail.pandas as ppd
+
+with pj.spawn_session(mounts={"/data/adult": "adult"}):    # local server process
+    df = ppd.read_csv("adult/train.csv")
+```
+
+`local_session` runs in-process with the same mount rules,
+`connect_session` connects to a running server, and `gateway_session`
+launches the server over ssh on a gateway that decrypts the data inside a
+TDX VM (see `privjail-admin`). In every mode, `privjail.json` in `R`
+decides what can be loaded.
 
 ## Development
 

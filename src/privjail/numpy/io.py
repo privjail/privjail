@@ -31,6 +31,7 @@ from ..accountants import (
     PureDPAccountant,
 )
 from .. import runtime
+from ..datapath import client_mounts_active, to_request_path
 from ..dataset_registry import DatasetPolicy, registered_dataset, registered_root
 from ..runtime import none, some
 from ..shape import PrivDim, record, shapeFixed
@@ -360,9 +361,9 @@ def validate_registered_ndarray(policy: DatasetPolicy) -> None:
 
 @egrpc.function
 def _load_registered_ndarray(
-    dataset_id: str,
+    request_path: str,
 ) -> dict[str, PrivNDArray | npt.NDArray[Any] | int | float]:
-    policy = registered_dataset(dataset_id, "ndarray")
+    policy = registered_dataset(request_path, "ndarray")
     return _load_core(
         policy.data_path,
         policy.schema_path,
@@ -378,8 +379,9 @@ def load(
     accountant: str | None = "approx",
     budget_limit: BudgetType | None = None,
 ) -> dict[str, PrivNDArray | npt.NDArray[Any] | int | float]:
-    if remote_connected():
-        return _load_registered_ndarray(str(file))
+    if remote_connected() or client_mounts_active():
+        # As in read_csv, owner policy decides everything but the path.
+        return _load_registered_ndarray(to_request_path(str(file)))
     if accountant is None:
         raise ValueError("load requires an accountant name")
     return _load_core(

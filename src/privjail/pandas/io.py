@@ -31,6 +31,7 @@ from ..accountants import (
     PureDPAccountant,
 )
 from .. import runtime
+from ..datapath import client_mounts_active, to_request_path
 from ..dataset_registry import DatasetPolicy, registered_dataset, registered_root
 from ..runtime import none, some
 from ..unit import row, user
@@ -425,8 +426,8 @@ def validate_registered_dataframe(policy: DatasetPolicy) -> None:
 
 
 @egrpc.function
-def _read_registered_csv(dataset_id: str) -> PrivDataFrame:
-    policy = registered_dataset(dataset_id, "dataframe")
+def _read_registered_csv(request_path: str) -> PrivDataFrame:
+    policy = registered_dataset(request_path, "dataframe")
     return _read_csv_core(
         policy.data_path,
         policy.schema_path,
@@ -444,11 +445,12 @@ def read_csv(
     budget_limit: BudgetType | None = None,
     shuffle: bool = False,
 ) -> PrivDataFrame:
-    if remote_connected():
-        # In isolation mode `filepath` is a logical dataset key.  All other
-        # arguments are deliberately kept client-side and cannot alter owner
-        # schema, loader options, accountant family, or budget policy.
-        return _read_registered_csv(str(filepath))
+    if remote_connected() or client_mounts_active():
+        # The file must be listed in the owner's privjail.json under a mounted
+        # root (see privjail.datapath).  All other arguments are deliberately
+        # kept client-side and cannot alter owner schema, loader options,
+        # accountant family, or budget policy.
+        return _read_registered_csv(to_request_path(str(filepath)))
     if accountant is None:
         raise ValueError("read_csv requires an accountant name")
     return _read_csv_core(

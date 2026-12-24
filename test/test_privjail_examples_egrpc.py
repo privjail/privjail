@@ -131,7 +131,7 @@ def test_privjail_basic_query_example_tiny_fixture_over_egrpc(tmp_path: Path) ->
     )
     port = _unused_localhost_port()
     server = subprocess.Popen(
-        _privjail_server_command(port, datasets=datasets),
+        _privjail_server_command(port, root=datasets),
         cwd=PROJECT_ROOT,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

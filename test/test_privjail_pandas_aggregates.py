@@ -572,7 +572,7 @@ def test_groupby_groups_materializes_empty_string_category_over_egrpc(
     )
     port = _unused_localhost_port()
     server = subprocess.Popen(
-        _privjail_server_command(port, datasets=datasets_path),
+        _privjail_server_command(port, root=datasets_path),
         cwd=PROJECT_ROOT,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -675,7 +675,7 @@ def test_privjail_pandas_crosstab_over_egrpc(tmp_path: Path) -> None:
     )
     port = _unused_localhost_port()
     server = subprocess.Popen(
-        _privjail_server_command(port, datasets=datasets),
+        _privjail_server_command(port, root=datasets),
         cwd=PROJECT_ROOT,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

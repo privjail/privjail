@@ -18,7 +18,8 @@ from dataclasses import dataclass
 import hashlib
 import json
 import math
-from pathlib import Path
+import os
+from pathlib import Path, PurePosixPath
 import sqlite3
 import threading
 from types import MappingProxyType
@@ -31,10 +32,14 @@ from .accountants import (
     BudgetExceededError,
     PureDPAccountant,
 )
+from .datapath import match_root
 
 
 DatasetKind = Literal["dataframe", "ndarray"]
 RootFamily = Literal["pure", "approx"]
+Roots = Mapping[str, tuple[str, str]]
+
+POLICY_FILE = "privjail.json"
 
 
 class DatasetPolicyError(ValueError):
@@ -290,42 +295,77 @@ class RootBudgetAuthority:
             return spent
 
 
+def _relative_policy_path(value: Any, what: str) -> PurePosixPath:
+    if not isinstance(value, str) or not value:
+        raise DatasetPolicyError(f"{what} must be a nonempty string")
+    path = PurePosixPath(value)
+    if path.is_absolute() or any(part in ("", ".", "..") for part in value.split("/")):
+        raise DatasetPolicyError(
+            f"{what} {value!r} must be a normalized path relative to the directory "
+            f"containing {POLICY_FILE}"
+        )
+    return path
+
+
 class DatasetRegistry:
+    """Owner policies of the files that clients may load.
+
+    Each root R (see privjail.datapath) may contain a privjail.json written
+    by the data owner, mapping files under R to their policy:
+
+        {"datasets": {"train.csv": {"kind": "dataframe",
+                                    "schema": "adult.json",
+                                    "accountant": "approx",
+                                    "budget_limit": [10.0, 1e-6]}}}
+
+    Files not listed there cannot be loaded. Budgets are named by the file's
+    canonical path unless the owner gives an explicit `source_id`.
+    """
+
     def __init__(
         self,
-        entries: dict[str, DatasetPolicy],
-        roots: dict[str, Accountant[Any]],
+        roots: dict[str, tuple[str, str]],
+        entries: dict[tuple[str, str], DatasetPolicy],
+        accountants: dict[str, Accountant[Any]],
         ledger_path: Path | None,
     ):
-        self._entries = entries
         self._roots = roots
+        self._entries = entries
+        self._accountants = accountants
         self._ledger_path = ledger_path
 
     @classmethod
     def empty(cls) -> DatasetRegistry:
-        return cls({}, {}, None)
+        return cls({}, {}, {}, None)
 
     @classmethod
-    def load(cls, config_path: str | Path, ledger_path: str | Path | None) -> DatasetRegistry:
-        config = Path(config_path).expanduser().resolve(strict=True)
+    def _load_policy_file(
+        cls, remote: str, real: str, canon: str
+    ) -> dict[tuple[str, str], DatasetPolicy]:
+        base = Path(real)
+        config = base / POLICY_FILE
+        if not config.is_file():
+            warnings.warn(
+                f"{remote} has no {POLICY_FILE}; no file under it can be loaded",
+                RuntimeWarning,
+                stacklevel=3,
+            )
+            return {}
         payload = json.loads(config.read_text())
         if not isinstance(payload, dict) or set(payload) != {"datasets"}:
-            raise DatasetPolicyError("datasets.json must contain only a top-level 'datasets' map")
+            raise DatasetPolicyError(f"{POLICY_FILE} must contain only a top-level 'datasets' map")
         raw_entries = payload["datasets"]
         if not isinstance(raw_entries, dict):
-            raise DatasetPolicyError("datasets.json 'datasets' must be an object")
+            raise DatasetPolicyError(f"{POLICY_FILE} 'datasets' must be an object")
 
-        base = config.parent
-        entries: dict[str, DatasetPolicy] = {}
-        source_fingerprints: dict[str, str] = {}
-        for dataset_id, raw in raw_entries.items():
-            if not isinstance(dataset_id, str) or not dataset_id:
-                raise DatasetPolicyError("dataset IDs must be nonempty strings")
+        entries: dict[tuple[str, str], DatasetPolicy] = {}
+        for rel, raw in raw_entries.items():
+            rel_path = _relative_policy_path(rel, "dataset path")
+            name = canon.rstrip("/") + "/" + rel
             if not isinstance(raw, dict):
-                raise DatasetPolicyError(f"dataset {dataset_id!r} policy must be an object")
+                raise DatasetPolicyError(f"dataset {rel!r} policy must be an object")
             allowed = {
                 "kind",
-                "path",
                 "schema",
                 "source_id",
                 "accountant",
@@ -335,28 +375,27 @@ class DatasetRegistry:
             unknown = set(raw) - allowed
             if unknown:
                 raise DatasetPolicyError(
-                    f"dataset {dataset_id!r} has unsupported fields: {sorted(unknown)}"
+                    f"dataset {rel!r} has unsupported fields: {sorted(unknown)}"
                 )
-            missing = allowed - {"options"} - set(raw)
+            missing = allowed - {"options", "source_id"} - set(raw)
             if missing:
                 raise DatasetPolicyError(
-                    f"dataset {dataset_id!r} is missing fields: {sorted(missing)}"
+                    f"dataset {rel!r} is missing fields: {sorted(missing)}"
                 )
 
             kind = raw["kind"]
             if kind not in ("dataframe", "ndarray"):
-                raise DatasetPolicyError(f"dataset {dataset_id!r} has invalid kind")
-            source_id = raw["source_id"]
+                raise DatasetPolicyError(f"dataset {rel!r} has invalid kind")
+            source_id = raw.get("source_id", name)
             if not isinstance(source_id, str) or not source_id:
                 raise DatasetPolicyError("source_id must be a nonempty string")
             family = raw["accountant"]
             if family not in ("pure", "approx"):
                 raise DatasetPolicyError("accountant must be 'pure' or 'approx'")
 
-            if not isinstance(raw["path"], str) or not isinstance(raw["schema"], str):
-                raise DatasetPolicyError("dataset path and schema must be strings")
-            data_path = (base / raw["path"]).expanduser().resolve(strict=True)
-            schema_path = (base / raw["schema"]).expanduser().resolve(strict=True)
+            schema_rel = _relative_policy_path(raw["schema"], "dataset schema")
+            data_path = (base / rel_path).resolve(strict=True)
+            schema_path = (base / schema_rel).resolve(strict=True)
             if not data_path.is_file() or not schema_path.is_file():
                 raise DatasetPolicyError("registered data and schema paths must be files")
             options = raw.get("options", {})
@@ -366,17 +405,16 @@ class DatasetRegistry:
             unknown_options = set(options) - allowed_options
             if unknown_options:
                 raise DatasetPolicyError(
-                    f"dataset {dataset_id!r} has unsupported loader options: "
+                    f"dataset {rel!r} has unsupported loader options: "
                     f"{sorted(unknown_options)}"
                 )
             if "shuffle" in options and not isinstance(options["shuffle"], bool):
                 raise DatasetPolicyError("dataframe option 'shuffle' must be boolean")
 
             budget_limit = _normalize_budget_limit(family, raw["budget_limit"])
+            # Real paths are left out: on the gateway they differ per session.
             descriptor = {
                 "kind": kind,
-                "data_path": str(data_path),
-                "schema_path": str(schema_path),
                 "schema_sha256": _file_digest(schema_path),
                 "source_id": source_id,
                 "accountant": family,
@@ -384,13 +422,8 @@ class DatasetRegistry:
                 "options": options,
             }
             fingerprint = hashlib.sha256(_canonical_json(descriptor).encode()).hexdigest()
-            previous = source_fingerprints.setdefault(source_id, fingerprint)
-            if previous != fingerprint:
-                raise DatasetPolicyError(
-                    f"aliases for source_id {source_id!r} must have identical owner policy"
-                )
-            entries[dataset_id] = DatasetPolicy(
-                dataset_id=dataset_id,
+            entries[(remote, rel)] = DatasetPolicy(
+                dataset_id=name,
                 kind=kind,
                 data_path=data_path,
                 schema_path=schema_path,
@@ -400,8 +433,25 @@ class DatasetRegistry:
                 options=MappingProxyType(dict(options)),
                 fingerprint=fingerprint,
             )
+        return entries
 
-        # Validate every source before roots are made visible to analysts.
+    @classmethod
+    def load(cls, roots: Roots, ledger_path: str | Path | None) -> DatasetRegistry:
+        roots = dict(roots)
+        entries: dict[tuple[str, str], DatasetPolicy] = {}
+        for remote, (real, canon) in roots.items():
+            entries.update(cls._load_policy_file(remote, real, canon))
+
+        source_fingerprints: dict[str, str] = {}
+        for policy in entries.values():
+            previous = source_fingerprints.setdefault(policy.source_id, policy.fingerprint)
+            if previous != policy.fingerprint:
+                raise DatasetPolicyError(
+                    f"datasets sharing source_id {policy.source_id!r} must have identical "
+                    "owner policy"
+                )
+
+        # Validate every source before accountants are made visible to analysts.
         validated_sources: set[str] = set()
         for policy in entries.values():
             if policy.source_id in validated_sources:
@@ -417,10 +467,10 @@ class DatasetRegistry:
             validated_sources.add(policy.source_id)
 
         ledger = None if ledger_path is None else Path(ledger_path).expanduser().resolve()
-        roots: dict[str, Accountant[Any]] = {}
+        accountants: dict[str, Accountant[Any]] = {}
         staged_known: dict[str, tuple[str, Path | None, Accountant[Any]]] = {}
         for policy in entries.values():
-            if policy.source_id in roots:
+            if policy.source_id in accountants:
                 continue
             known = _known_roots.get(policy.source_id)
             if known is not None:
@@ -431,34 +481,37 @@ class DatasetRegistry:
                         "different policy or ledger; restart or migrate explicitly"
                     )
                 known_root.refresh_root_budget_spent()
-                roots[policy.source_id] = known_root
+                accountants[policy.source_id] = known_root
                 continue
             root = _root_accountant(policy)
             authority = RootBudgetAuthority(policy, ledger)
             root._budget_spent = authority.initialize(root)
             root.install_root_budget_authority(authority)
-            roots[policy.source_id] = root
+            accountants[policy.source_id] = root
             staged_known[policy.source_id] = (policy.fingerprint, ledger, root)
         _known_roots.update(staged_known)
-        return cls(entries, roots, ledger)
+        return cls(roots, entries, accountants, ledger)
 
-    def get(self, dataset_id: str, kind: DatasetKind) -> DatasetPolicy:
-        if not self._entries:
+    def get(self, request_path: str, kind: DatasetKind) -> DatasetPolicy:
+        if not self._roots:
             raise PermissionError(
-                "private dataset loading is disabled; start the server with --datasets"
+                "private dataset loading is disabled; start the server with --root"
             )
+        remote, _real, canon, rel = match_root(request_path, self._roots)
         try:
-            policy = self._entries[dataset_id]
+            policy = self._entries[(remote, rel)]
         except KeyError as exc:
-            raise PermissionError(f"dataset {dataset_id!r} is not registered") from exc
+            raise PermissionError(
+                f"{canon.rstrip('/')}/{rel} is not listed in {POLICY_FILE}"
+            ) from exc
         if policy.kind != kind:
             raise DatasetPolicyError(
-                f"dataset {dataset_id!r} is registered as {policy.kind}, not {kind}"
+                f"dataset {policy.dataset_id!r} is registered as {policy.kind}, not {kind}"
             )
         return policy
 
     def root_for(self, policy: DatasetPolicy) -> Accountant[Any]:
-        return self._roots[policy.source_id]
+        return self._accountants[policy.source_id]
 
 
 _registry = DatasetRegistry.empty()
@@ -466,24 +519,37 @@ _known_roots: dict[str, tuple[str, Path | None, Accountant[Any]]] = {}
 _configuration_lock = threading.RLock()
 
 
+def directory_roots(*dirs: str | Path) -> dict[str, tuple[str, str]]:
+    """Roots for local directories, each named by its absolute path."""
+    roots: dict[str, tuple[str, str]] = {}
+    for d in dirs:
+        absolute = os.path.normpath(os.path.abspath(os.path.expanduser(d)))
+        roots[absolute] = (absolute, absolute)
+    return roots
+
+
 def configure_dataset_registry(
-    datasets_path: str | Path | None,
+    roots: Roots | str | Path | None,
     ledger_path: str | Path | None = None,
 ) -> None:
+    """Set the roots whose privjail.json files decide what can be loaded.
+    A directory may be given in place of `roots` (see directory_roots)."""
     global _registry
     with _configuration_lock:
-        if datasets_path is None:
+        if roots is None:
             _registry = DatasetRegistry.empty()
             Accountant.authoritative_root_registry.clear()
             return
+        if isinstance(roots, (str, Path)):
+            roots = directory_roots(roots)
 
         # Parse, validate, and initialize every new root before publishing any
         # part of the replacement registry.
-        registry = DatasetRegistry.load(datasets_path, ledger_path)
+        registry = DatasetRegistry.load(roots, ledger_path)
         _registry = registry
         Accountant.authoritative_root_registry.clear()
-        Accountant.authoritative_root_registry.update(registry._roots)
-        if ledger_path is None:
+        Accountant.authoritative_root_registry.update(registry._accountants)
+        if ledger_path is None and registry._entries:
             warnings.warn(
                 "PrivJail dataset ledger is disabled; source budgets are enforced in process "
                 "but restart persistence is disabled",
@@ -492,8 +558,12 @@ def configure_dataset_registry(
             )
 
 
-def registered_dataset(dataset_id: str, kind: DatasetKind) -> DatasetPolicy:
-    return _registry.get(dataset_id, kind)
+def dataset_registry_configured() -> bool:
+    return bool(_registry._roots)
+
+
+def registered_dataset(request_path: str, kind: DatasetKind) -> DatasetPolicy:
+    return _registry.get(request_path, kind)
 
 
 def registered_root(policy: DatasetPolicy) -> Accountant[Any]:

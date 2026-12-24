@@ -467,7 +467,7 @@ def test_user_dataframe_setitem_preserves_user_unit_over_egrpc(tmp_path: Path) -
     gc.collect()
     port = _unused_localhost_port()
     server = subprocess.Popen(
-        _privjail_server_command(port, datasets=datasets_path),
+        _privjail_server_command(port, root=datasets_path),
         cwd=PROJECT_ROOT,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -609,7 +609,7 @@ def test_priv_dataframe_setitem_replaces_existing_column_over_egrpc(
     )
     port = _unused_localhost_port()
     server = subprocess.Popen(
-        _privjail_server_command(port, datasets=datasets_path),
+        _privjail_server_command(port, root=datasets_path),
         cwd=PROJECT_ROOT,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -711,7 +711,7 @@ def test_priv_dataframe_setitem_appends_new_column_over_egrpc(tmp_path: Path) ->
     )
     port = _unused_localhost_port()
     server = subprocess.Popen(
-        _privjail_server_command(port, datasets=datasets_path),
+        _privjail_server_command(port, root=datasets_path),
         cwd=PROJECT_ROOT,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

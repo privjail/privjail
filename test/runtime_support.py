@@ -58,27 +58,30 @@ def _write_dataset_registry(
     tmp_path: Path,
     datasets: dict[str, dict[str, object]],
 ) -> Path:
+    """Write tmp_path/privjail.json for files under tmp_path and return
+    tmp_path as the root to serve."""
     entries: dict[str, dict[str, object]] = {}
     for dataset_id, entry in datasets.items():
         normalized = dict(entry)
+        data_path = os.path.relpath(str(normalized.pop("path")), tmp_path)
+        normalized["schema"] = os.path.relpath(str(normalized["schema"]), tmp_path)
         normalized.setdefault("source_id", dataset_id)
         normalized.setdefault("accountant", "approx")
         normalized.setdefault("budget_limit", [1_000.0, 1e-3])
-        entries[dataset_id] = normalized
-    path = tmp_path / "datasets.json"
-    path.write_text(json.dumps({"datasets": entries}))
-    return path
+        entries[data_path] = normalized
+    (tmp_path / "privjail.json").write_text(json.dumps({"datasets": entries}))
+    return tmp_path
 
 
 def _privjail_server_command(
     port: int,
     *,
-    datasets: Path | None = None,
+    root: Path | None = None,
     ledger: Path | None = None,
 ) -> list[str]:
     command = [sys.executable, "-m", "privjail", "serve", "127.0.0.1", str(port)]
-    if datasets is not None:
-        command.extend(["--datasets", str(datasets)])
+    if root is not None:
+        command.extend(["--root", str(root)])
     if ledger is not None:
         command.extend(["--ledger", str(ledger)])
     return command

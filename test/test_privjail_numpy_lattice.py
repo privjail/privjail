@@ -1062,7 +1062,7 @@ def test_generated_ndarray_float64_row_clips_are_warning_free_over_egrpc(
     env = os.environ.copy()
     env["PYTHONWARNINGS"] = "error::RuntimeWarning"
     server = subprocess.Popen(
-        _privjail_server_command(port, datasets=datasets, ledger=ledger),
+        _privjail_server_command(port, root=datasets, ledger=ledger),
         cwd=PROJECT_ROOT,
         env=env,
         stdout=subprocess.PIPE,

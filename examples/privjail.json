@@ -1,8 +1,7 @@
 {
   "datasets": {
-    "adult_train": {
+    "data/adult_train.csv": {
       "kind": "dataframe",
-      "path": "data/adult_train.csv",
       "schema": "schema/adult.json",
       "source_id": "example-adult-train",
       "accountant": "approx",

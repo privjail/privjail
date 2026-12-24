@@ -151,7 +151,7 @@ def test_pandas_cut_public_wrapper_over_egrpc(tmp_path: Path) -> None:
     )
     port = _unused_localhost_port()
     server = subprocess.Popen(
-        _privjail_server_command(port, datasets=datasets_path),
+        _privjail_server_command(port, root=datasets_path),
         cwd=PROJECT_ROOT,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -294,7 +294,7 @@ def test_priv_dataframe_dropna_over_egrpc(tmp_path: Path) -> None:
     )
     port = _unused_localhost_port()
     server = subprocess.Popen(
-        _privjail_server_command(port, datasets=datasets_path),
+        _privjail_server_command(port, root=datasets_path),
         cwd=PROJECT_ROOT,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

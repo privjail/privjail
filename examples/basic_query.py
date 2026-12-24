@@ -20,11 +20,11 @@ import privjail.pandas as ppd
 
 
 def main(args: argparse.Namespace) -> None:
-    # Resolve data paths relative to this example file.
+    # Resolve data paths relative to this example file. In remote mode, the
+    # schema and budget come from the server's privjail.json instead.
     example_dir = Path(__file__).resolve().parent
     df = ppd.read_csv(
-        args.data_path
-        or ("adult_train" if args.remote else str(example_dir / "data/adult_train.csv")),
+        args.data_path or str(example_dir / "data/adult_train.csv"),
         args.schema_path or str(example_dir / "schema/adult.json"),
     )
     df = df.dropna()

@@ -269,7 +269,7 @@ def test_privagg_ndarray_public_residual_l1_norm_over_egrpc(tmp_path: Path) -> N
     )
     port = _unused_localhost_port()
     server = subprocess.Popen(
-        _privjail_server_command(port, datasets=datasets),
+        _privjail_server_command(port, root=datasets),
         cwd=PROJECT_ROOT,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -727,7 +727,7 @@ def test_privjail_pandas_aggregate_reveal_over_egrpc(tmp_path: Path) -> None:
     )
     port = _unused_localhost_port()
     server = subprocess.Popen(
-        _privjail_server_command(port, datasets=datasets),
+        _privjail_server_command(port, root=datasets),
         cwd=PROJECT_ROOT,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

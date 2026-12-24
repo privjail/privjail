@@ -17,7 +17,7 @@ from typing import Sequence
 import argparse
 
 from . import serve as start_server, proto_file_content
-from .dataset_registry import configure_dataset_registry
+from .dataset_registry import configure_dataset_registry, directory_roots
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -43,11 +43,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Port number to listen on.",
     )
     serve_parser.add_argument(
-        "--datasets",
+        "--root",
+        action="append",
         default=None,
+        metavar="DIR",
         help=(
-            "Owner-controlled datasets.json. Without it, all private dataset "
-            "load requests are denied."
+            "Let clients load the files listed in DIR/privjail.json "
+            "(repeatable). Without it, all private dataset load requests "
+            "are denied."
         ),
     )
     serve_parser.add_argument(
@@ -70,7 +73,7 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 def _handle_serve(args: argparse.Namespace) -> None:
-    configure_dataset_registry(args.datasets, args.ledger)
+    configure_dataset_registry(directory_roots(*args.root) if args.root else None, args.ledger)
     try:
         start_server(args.port, host=args.host)
     except KeyboardInterrupt:
