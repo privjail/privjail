@@ -289,8 +289,10 @@ def test_extra_gini_score_auto_scale_rejects_impossible_record_cap() -> None:
 
 
 def test_extra_gini_score_matches_manual_adult_columns() -> None:
-    data_path = PROJECT_ROOT / "pjbench/data/adult_train.csv"
-    schema_path = PROJECT_ROOT / "pjbench/decision_tree/schema/adult.json"
+    data_path = PROJECT_ROOT / "examples/data/adult_train.csv"
+    if not data_path.exists():
+        pytest.skip(f"{data_path} not found; run examples/download_dataset_adult.bash")
+    schema_path = PROJECT_ROOT / "examples/schema/adult.json"
     schema = json.loads(schema_path.read_text())
     df = ppd.read_csv(str(data_path), str(schema_path)).dropna()
     target = df["income"]

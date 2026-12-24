@@ -65,10 +65,6 @@ lake env lean extract_privjail_python.lean
 The generated Python is checked into `src/privjail`; templates and Lean
 definitions are the source of truth for new verified operations.
 
-Benchmark implementations and their reproducible environments are maintained
-under [`pjbench/`](pjbench/README.md). They are separate from the small
-repository example and use the benchmark lock file.
-
 ## License
 
 This project is licensed under the Apache License 2.0; see [LICENSE](LICENSE).

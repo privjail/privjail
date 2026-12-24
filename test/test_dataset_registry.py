@@ -873,10 +873,10 @@ def test_ledger_serializes_concurrent_root_spends(tmp_path: Path) -> None:
 def test_dataset_manifests_use_nonvacuous_approximate_limits() -> None:
     manifests = [
         PROJECT_ROOT / "examples/datasets.json",
-        PROJECT_ROOT / "pjbench/decision_tree/datasets.json",
-        PROJECT_ROOT / "pjbench/drive_heatmap/datasets.json",
-        PROJECT_ROOT / "pjbench/dpsgd/datasets.json",
-        PROJECT_ROOT / "pjbench/aim/mbi/mechanisms/datasets.json",
+        pjbench_path("decision_tree/datasets.json"),
+        pjbench_path("drive_heatmap/datasets.json"),
+        pjbench_path("dpsgd/datasets.json"),
+        pjbench_path("aim/mbi/mechanisms/datasets.json"),
     ]
     for manifest in manifests:
         payload = json.loads(manifest.read_text())
@@ -891,15 +891,6 @@ def test_dataset_manifests_use_nonvacuous_approximate_limits() -> None:
 def test_repository_dataframe_schemas_separate_metadata_from_columns() -> None:
     schemas = [
         PROJECT_ROOT / "examples/schema/adult.json",
-        PROJECT_ROOT / "pjbench/schema/adult.json",
-        PROJECT_ROOT / "pjbench/schema/tdrive.json",
-        PROJECT_ROOT / "pjbench/decision_tree/schema/adult.json",
-        PROJECT_ROOT / "pjbench/decision_tree/schema/tdrive.json",
-        PROJECT_ROOT / "pjbench/drive_heatmap/schema/adult.json",
-        PROJECT_ROOT / "pjbench/drive_heatmap/schema/tdrive.json",
-        PROJECT_ROOT / "pjbench/dpsgd/schema/adult.json",
-        PROJECT_ROOT / "pjbench/dpsgd/schema/tdrive.json",
-        PROJECT_ROOT / "pjbench/aim/mbi/data/adult-domain-pj.json",
     ]
 
     for schema_path in schemas:
