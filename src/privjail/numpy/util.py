@@ -13,15 +13,20 @@
 # limitations under the License.
 
 from __future__ import annotations
-from types import EllipsisType
 from typing import Any, get_origin
 
 import numpy as _np
 import numpy.typing as _npt
 import egrpc
 
-from ..array_base import SensitiveDimInt
-from ..util import DPError
+from ..runtime import none, some
+from ..shape import record, shapeFixed
+from .domain import (
+    ndDomainFloat64,
+    ndDomainInt64,
+    ndDomainUInt64,
+    ndFloat64LatticeProvenance,
+)
 
 egrpc.register_primitive_type(_np.integer, "int64")
 egrpc.register_primitive_type(_np.floating, "double")
@@ -40,6 +45,195 @@ def _numpy_subtype_rule(type_hint1: Any, type_hint2: Any) -> bool | None:
     return None
 
 egrpc.register_subtype_rule(_numpy_subtype_rule)
+
+
+@egrpc.dataclass
+class SomePayload:
+    kind: str
+    int_value: int
+    float_value: float
+
+    @classmethod
+    def pack(cls, value: some[Any]) -> SomePayload:
+        payload = value.payload
+        if isinstance(payload, bool):
+            payload = int(payload)
+        if isinstance(payload, int):
+            return cls(kind="int", int_value=int(payload), float_value=0.0)
+        if isinstance(payload, float):
+            return cls(kind="float", int_value=0, float_value=float(payload))
+        raise TypeError("privjail metadata only supports int/float option payloads")
+
+    def unpack(self) -> some[Any]:
+        if self.kind == "int":
+            return some(int(self.int_value))
+        if self.kind == "float":
+            return some(float(self.float_value))
+        raise TypeError(f"unknown option payload kind: {self.kind!r}")
+
+
+@egrpc.dataclass
+class NonePayload:
+    marker: bool
+
+    @classmethod
+    def pack(cls, value: none) -> NonePayload:
+        return cls(marker=True)
+
+    def unpack(self) -> none:
+        return none()
+
+
+@egrpc.dataclass
+class ShapeFixedPayload:
+    n: int
+
+    @classmethod
+    def pack(cls, value: shapeFixed) -> ShapeFixedPayload:
+        return cls(n=int(value.n))
+
+    def unpack(self) -> shapeFixed:
+        return shapeFixed(int(self.n))
+
+
+@egrpc.dataclass
+class RecordPayload:
+    marker: bool
+
+    @classmethod
+    def pack(cls, value: record) -> RecordPayload:
+        return cls(marker=True)
+
+    def unpack(self) -> record:
+        return record()
+
+
+def _option_present(value: object) -> bool:
+    return isinstance(value, some)
+
+
+def _option_int(value: object) -> int:
+    return int(value.payload) if isinstance(value, some) else 0
+
+
+def _option_float(value: object) -> float:
+    return float(value.payload) if isinstance(value, some) else 0.0
+
+
+@egrpc.dataclass
+class NDDomainInt64Payload:
+    linf_present: bool
+    linf: int
+    l1_present: bool
+    l1: int
+    l2_present: bool
+    l2: int
+
+    @classmethod
+    def pack(cls, value: ndDomainInt64) -> NDDomainInt64Payload:
+        return cls(
+            linf_present=_option_present(value.linf),
+            linf=_option_int(value.linf),
+            l1_present=_option_present(value.l1),
+            l1=_option_int(value.l1),
+            l2_present=_option_present(value.l2),
+            l2=_option_int(value.l2),
+        )
+
+    def unpack(self) -> ndDomainInt64:
+        return ndDomainInt64(
+            some(int(self.linf)) if self.linf_present else none(),
+            some(int(self.l1)) if self.l1_present else none(),
+            some(int(self.l2)) if self.l2_present else none(),
+        )
+
+
+@egrpc.dataclass
+class NDDomainFloat64Payload:
+    finite: bool
+    linf_present: bool
+    linf: float
+    l1_present: bool
+    l1: float
+    l2_present: bool
+    l2: float
+
+    @classmethod
+    def pack(cls, value: ndDomainFloat64) -> NDDomainFloat64Payload:
+        return cls(
+            finite=bool(value.finite),
+            linf_present=_option_present(value.linf),
+            linf=_option_float(value.linf),
+            l1_present=_option_present(value.l1),
+            l1=_option_float(value.l1),
+            l2_present=_option_present(value.l2),
+            l2=_option_float(value.l2),
+        )
+
+    def unpack(self) -> ndDomainFloat64:
+        return ndDomainFloat64(
+            bool(self.finite),
+            some(float(self.linf)) if self.linf_present else none(),
+            some(float(self.l1)) if self.l1_present else none(),
+            some(float(self.l2)) if self.l2_present else none(),
+        )
+
+
+@egrpc.dataclass
+class NDFloat64LatticeProvenancePayload:
+    k: int
+    linf_present: bool
+    linf: int
+    l1_present: bool
+    l1: int
+    l2_present: bool
+    l2: int
+
+    @classmethod
+    def pack(
+        cls, value: ndFloat64LatticeProvenance
+    ) -> NDFloat64LatticeProvenancePayload:
+        return cls(
+            k=int(value.k),
+            linf_present=_option_present(value.linf),
+            linf=_option_int(value.linf),
+            l1_present=_option_present(value.l1),
+            l1=_option_int(value.l1),
+            l2_present=_option_present(value.l2),
+            l2=_option_int(value.l2),
+        )
+
+    def unpack(self) -> ndFloat64LatticeProvenance:
+        return ndFloat64LatticeProvenance(
+            int(self.k),
+            some(int(self.linf)) if self.linf_present else none(),
+            some(int(self.l1)) if self.l1_present else none(),
+            some(int(self.l2)) if self.l2_present else none(),
+        )
+
+
+@egrpc.dataclass
+class NDDomainUInt64Payload:
+    linf_present: bool
+    linf: int
+
+    @classmethod
+    def pack(cls, value: ndDomainUInt64) -> NDDomainUInt64Payload:
+        return cls(linf_present=_option_present(value.linf), linf=_option_int(value.linf))
+
+    def unpack(self) -> ndDomainUInt64:
+        return ndDomainUInt64(some(int(self.linf)) if self.linf_present else none())
+
+
+egrpc.register_type(some, SomePayload)
+egrpc.register_type(none, NonePayload)
+egrpc.register_type(shapeFixed, ShapeFixedPayload)
+egrpc.register_type(record, RecordPayload)
+egrpc.register_type(ndDomainInt64, NDDomainInt64Payload)
+egrpc.register_type(ndDomainFloat64, NDDomainFloat64Payload)
+egrpc.register_type(ndDomainUInt64, NDDomainUInt64Payload)
+egrpc.register_type(ndFloat64LatticeProvenance, NDFloat64LatticeProvenancePayload)
+
 
 @egrpc.dataclass
 class NDArrayPayload:
@@ -61,64 +255,3 @@ class NDArrayPayload:
         return arr.reshape(self.shape)
 
 egrpc.register_type(_np.ndarray, NDArrayPayload)
-
-PrivShape = tuple[int | SensitiveDimInt, ...]
-
-IndexItem = int | slice | None | EllipsisType
-NDIndex = IndexItem | tuple[IndexItem, ...]
-
-def infer_missing_dim(input_shape: PrivShape, output_shape: PrivShape) -> PrivShape:
-    if -1 not in output_shape:
-        return output_shape
-
-    input_priv_dim: SensitiveDimInt | None = None
-    for dim in input_shape:
-        if isinstance(dim, SensitiveDimInt):
-            input_priv_dim = dim
-            break
-    assert input_priv_dim is not None
-
-    output_priv_dim: SensitiveDimInt | None = None
-    for dim in output_shape:
-        if isinstance(dim, SensitiveDimInt):
-            output_priv_dim = dim
-            break
-
-    input_PQ = 1
-    for dim in input_shape:
-        if isinstance(dim, int):
-            input_PQ *= dim
-
-    output_known = 1
-    for dim in output_shape:
-        if isinstance(dim, int) and dim != -1:
-            output_known *= dim
-
-    resolved: int | SensitiveDimInt
-    if output_priv_dim is not None:
-        scale = output_priv_dim.scale
-        if scale * output_known <= 0 or input_PQ % (scale * output_known) != 0:
-            raise ValueError("Cannot infer dimension for -1.")
-        resolved = input_PQ // (scale * output_known)
-    else:
-        if input_PQ % output_known != 0:
-            raise ValueError("Cannot infer dimension for -1.")
-        scale = input_PQ // output_known
-        resolved = input_priv_dim * scale
-
-    return tuple(resolved if dim == -1 else dim for dim in output_shape)
-
-def check_broadcast_privacy_axis(shape1: PrivShape, shape2: PrivShape) -> None:
-    max_ndim = max(len(shape1), len(shape2))
-    padded1: PrivShape = (1,) * (max_ndim - len(shape1)) + shape1
-    padded2: PrivShape = (1,) * (max_ndim - len(shape2)) + shape2
-
-    for d1, d2 in zip(padded1, padded2):
-        if isinstance(d1, SensitiveDimInt) and isinstance(d2, SensitiveDimInt):
-            continue  # Same alignment_signature means same size
-        if isinstance(d1, int) and isinstance(d2, int):
-            if d1 == d2 or d1 == 1 or d2 == 1:
-                continue
-            raise DPError(f"Shapes are not broadcastable: {d1} vs {d2}.")
-        # SensitiveDimInt vs int: always NG
-        raise DPError("Broadcasting to/from privacy_axis is not allowed.")

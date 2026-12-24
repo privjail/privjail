@@ -1,4 +1,4 @@
-# Copyright 2025 TOYOTA MOTOR CORPORATION.
+# Copyright 2026 TOYOTA MOTOR CORPORATION.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -13,276 +13,102 @@
 # limitations under the License.
 
 from __future__ import annotations
-from typing import Any, Iterator, TypeVar, Sequence
-import math
-import itertools
 
-import pandas as _pd
-from pandas.core.groupby import DataFrameGroupBy as _DataFrameGroupBy
-import egrpc
+from collections.abc import Iterator, Sequence as SequenceABC
+from typing import TYPE_CHECKING
 
-from ..util import DPError, ElementType
-from ..realexpr import RealExpr, _min
-from ..accountants import Accountant
-from ..prisoner import Prisoner
-from .util import ColumnType, ColumnsType
-from .domain import CategoryDomain, sum_sensitivity
-from .dataframe import PrivDataFrame, SensitiveDataFrame
-from .series import SensitiveSeries
+import pandas as pd
 
-T = TypeVar("T")
+from .aggregate import PrivAggDataFrame, PrivAggSeries
+from .domain import BoolCategorical, FloatCategorical, IntCategorical, StringCategorical
 
-def _squash_tuple(t: tuple[T, ...]) -> T | tuple[T, ...]:
-    return t[0] if len(t) == 1 else t
+if TYPE_CHECKING:
+    from .dataframe import PrivDataFrame
 
-@egrpc.remoteclass
-class PrivDataFrameGroupBy(Prisoner[_DataFrameGroupBy]): # type: ignore[type-arg]
-    # TODO: groups are ordered?
-    _df                : PrivDataFrame
-    _by_columns        : ColumnsType
-    _by_objs           : list[list[ElementType]]
-    _variable_exprs    : dict[tuple[ElementType, ...], RealExpr] | None
-    _child_accountants : dict[tuple[ElementType, ...], Accountant[Any]] | None
 
-    def __init__(self,
-                 obj               : _DataFrameGroupBy, # type: ignore[type-arg]
-                 df                : PrivDataFrame,
-                 by_columns        : ColumnsType,
-                 by_objs           : list[list[ElementType]],
-                 variable_exprs    : dict[tuple[ElementType, ...], RealExpr] | None = None,
-                 child_accountants : dict[tuple[ElementType, ...], Accountant[Any]] | None = None,
-                 ):
-        self._df                = df
-        self._by_columns        = by_columns
-        self._by_objs           = by_objs
-        self._variable_exprs    = variable_exprs
-        self._child_accountants = child_accountants
-        super().__init__(value=obj, distance=df._distance, parents=[df])
-
-    def _get_variable_exprs(self) -> dict[tuple[ElementType, ...], RealExpr]:
-        if self._variable_exprs is None:
-            n_children = math.prod(len(ks) for ks in self._by_objs)
-            assert len(self) == n_children
-
-            if self._df._is_uldp():
-                exprs = self._df._user_max_freq.create_exclusive_children(n_children)
-            else:
-                exprs = self._df._distance.create_exclusive_children(n_children)
-
-            self._variable_exprs = {o: d for o, d in zip(itertools.product(*self._by_objs), exprs)}
-
-        return self._variable_exprs
-
-    def _get_child_accountants(self) -> dict[tuple[ElementType, ...], Accountant[Any]]:
-        if self._child_accountants is None:
-            n_children = math.prod(len(ks) for ks in self._by_objs)
-            assert len(self) == n_children
-
-            if self._df._is_uldp():
-                effective_max_distance = float(self._df._distance.max()) * float(self._df._user_max_freq.max())
-            else:
-                effective_max_distance = float(self._df._distance.max())
-
-            if effective_max_distance != 1.0:
-                raise DPError("Parallel composition requires adjacent databases (max_distance=1)")
-
-            child_accountants = self._df.accountant.create_parallel_accountants(n_children)
-            self._child_accountants = {o: acc for o, acc in zip(itertools.product(*self._by_objs), child_accountants)}
-
-        return self._child_accountants
-
-    def _get_index(self) -> _pd.Index[Any] | _pd.MultiIndex:
-        if len(self._by_columns) == 1:
-            return _pd.Index(self._by_objs[0])
-        else:
-            return _pd.MultiIndex.from_tuples(itertools.product(*self._by_objs), names=self._by_columns)
-
-    def _gen_empty_df(self) -> _pd.DataFrame:
-        columns = self._df.columns
-        dtypes = self._df.dtypes
-        return _pd.DataFrame({c: _pd.Series(dtype=d) for c, d in zip(columns, dtypes)})
-
-    @egrpc.method
-    def __len__(self) -> int:
-        prod = 1
-        for objs in self._by_objs:
-            prod *= len(objs)
-        return prod
-
-    def __iter__(self) -> Iterator[tuple[ElementType | tuple[ElementType, ...], PrivDataFrame]]:
-        return iter(self.groups.items())
-
-    @egrpc.property
-    def groups(self) -> dict[ElementType | tuple[ElementType, ...], PrivDataFrame]:
-        groups = {_squash_tuple(o): self._df._value.iloc[self._value.indices[_squash_tuple(o)]]
-                  for o in itertools.product(*self._by_objs)}
-
-        # TODO: update childrens' category domain that is chosen for the groupby key
-        return {o: PrivDataFrame(data           = df,
-                                 domains        = self._df.domains,
-                                 distance       = self._df._distance if self._df._is_uldp() else e,
-                                 user_key       = self._df.user_key,
-                                 user_max_freq  = e if self._df._is_uldp() else RealExpr.INF,
-                                 parents        = [self._df],
-                                 accountant     = a,
-                                 keep_alignment = False)
-                for (o, df), e, a in zip(groups.items(), self._get_variable_exprs().values(), self._get_child_accountants().values())}
-
-    @egrpc.method
-    def __getitem__(self, key: ColumnType | ColumnsType) -> PrivDataFrameGroupBy:
-        if isinstance(key, ColumnType):
-            keys = [key]
-        elif isinstance(key, Sequence):
+class PrivDataFrameGroupBy:
+    def __init__(self, df: PrivDataFrame, key: str | SequenceABC[str]) -> None:
+        if isinstance(key, str):
+            self._key: str | list[str] = key
+        elif isinstance(key, SequenceABC) and all(isinstance(k, str) for k in key):
             keys = list(key)
+            if len(keys) != 2:
+                raise NotImplementedError(
+                    "PrivDataFrame.groupby currently supports exactly two column names"
+                )
+            self._key = keys
         else:
-            raise TypeError
+            raise TypeError(
+                "PrivDataFrame.groupby expects a column-name string or a sequence of strings"
+            )
+        self._df = df
 
-        # TODO: column order?
-        new_df = self._df[list(self._by_columns) + keys]
-        return PrivDataFrameGroupBy(self._value[keys], new_df, self._by_columns, self._by_objs,
-                                    self._variable_exprs, self._child_accountants)
+    def _single_key(self, op: str) -> str:
+        if not isinstance(self._key, str):
+            raise NotImplementedError(f"PrivDataFrameGroupBy.{op} supports only one groupby key")
+        return self._key
 
-    @egrpc.method
-    def get_group(self, obj: ElementType | tuple[ElementType, ...]) -> PrivDataFrame:
-        if isinstance(obj, tuple):
-            ot = obj
+    def _key_categories(self) -> list[int | bool | float | str]:
+        key = self._single_key("iteration")
+        columns = list(self._df.columns)
+        try:
+            domain = self._df.domain[columns.index(key)]
+        except ValueError as exc:
+            raise KeyError(key) from exc
+        spec = domain.spec
+        if isinstance(spec, IntCategorical):
+            return list(spec.cats)
+        if isinstance(spec, BoolCategorical):
+            return list(spec.cats)
+        if isinstance(spec, StringCategorical):
+            return list(spec.cats)
+        if isinstance(spec, FloatCategorical):
+            return list(spec.cats)
+        raise TypeError("PrivDataFrame.groupby iteration requires a categorical key domain")
+
+    def groups(self) -> list[tuple[int | bool | float | str, PrivDataFrame]]:
+        from .dataframe import _groupby_groups_by_name
+
+        key = self._single_key("groups")
+        return list(zip(self._key_categories(), _groupby_groups_by_name(self._df, key)))
+
+    def __iter__(self) -> Iterator[tuple[int | bool | float | str, PrivDataFrame]]:
+        yield from self.groups()
+
+    def __getitem__(self, columns: str | list[str]) -> PrivDataFrameGroupBy:
+        key = self._single_key("__getitem__")
+        if isinstance(columns, str):
+            selected = [key, columns]
+        elif isinstance(columns, SequenceABC):
+            selected = [key, *list(columns)]
         else:
-            ot = (obj,)
+            raise TypeError("PrivDataFrameGroupBy column selection requires a string or sequence")
+        return PrivDataFrameGroupBy(self._df.select_columns(selected), key)
 
-        assert ot in self._get_variable_exprs()
+    def head(self, n: int) -> PrivDataFrame:
+        key = self._single_key("head")
+        if not isinstance(n, int):
+            raise TypeError("PrivDataFrameGroupBy.head requires an integer row count")
+        return self._df._head_by_user_by_name(key, n)
 
-        df = self._df._value.iloc[self._value.indices[obj]]
-        expr = self._get_variable_exprs()[ot]
-        return PrivDataFrame(data           = df,
-                             domains        = self._df.domains,
-                             distance       = self._df._distance if self._df._is_uldp() else expr,
-                             user_key       = self._df.user_key,
-                             user_max_freq  = expr if self._df._is_uldp() else RealExpr.INF,
-                             parents        = [self._df],
-                             accountant     = self._get_child_accountants()[ot],
-                             keep_alignment = False)
+    def size(self) -> PrivAggSeries:
+        from .dataframe import _groupby_size_by_name, _groupby_size_by_names2
 
-    @egrpc.method
-    def size(self) -> SensitiveSeries[int]:
-        counts = self._value.size()
+        if isinstance(self._key, str):
+            return _groupby_size_by_name(self._df, self._key)
+        return _groupby_size_by_names2(self._df, self._key[0], self._key[1])
 
-        # Select only the groupby keys and fill non-existent counts with 0
-        counts = counts.reindex(self._get_index(), fill_value=0)
+    def sum(self) -> PrivAggDataFrame:
+        from .dataframe import _groupby_sum_by_name
 
-        distance = self._df._distance * self._df._user_max_freq if self._df._is_uldp() else self._df._distance
+        key = self._single_key("sum")
+        return _groupby_sum_by_name(self._df, key)
 
-        return SensitiveSeries[int](data                = counts,
-                                    distance_group_axes = None,
-                                    distance            = distance,
-                                    parents             = [self._df])
-
-    @egrpc.method
-    def sum(self) -> SensitiveDataFrame:
-        sums = self._value.sum()
-
-        # Select only the groupby keys and fill non-existent counts with 0
-        sums = sums.reindex(self._get_index(), fill_value=0)
-
-        distance = self._df._distance * self._df._user_max_freq if self._df._is_uldp() else self._df._distance
-
-        distance_per_ser = [distance * sum_sensitivity(domain)
-                            for col, domain in self._df.domains.items() if col not in self._by_columns]
-
-        return SensitiveDataFrame(data                  = sums,
-                                  distance_group_axes   = (1,),
-                                  partitioned_distances = distance_per_ser,
-                                  parents               = [self._df])
-
-    def mean(self, eps: float) -> _pd.DataFrame:
+    def mean(self, eps: float) -> pd.DataFrame:
         df_sum = self.sum()
         ser_size = self.size()
 
-        # TODO: consider as_index
-        n_cols = len(df_sum.columns)
+        n_cols = len(self._df.columns) - 1
         eps_each = eps / (n_cols + 1)
 
         return df_sum.reveal(eps=eps_each * n_cols).div(ser_size.reveal(eps=eps_each), axis=0)
-
-# @egrpc.remoteclass
-# class PrivDataFrameGroupByUser(Prisoner[_DataFrameGroupBy[ByT, _TT]], Generic[ByT, _TT]):
-@egrpc.remoteclass
-class PrivDataFrameGroupByUser(Prisoner[_DataFrameGroupBy]): # type: ignore[type-arg]
-    _df         : PrivDataFrame
-    _by_columns : ColumnsType
-
-    def __init__(self,
-                 obj        : _DataFrameGroupBy, # type: ignore[type-arg]
-                 df         : PrivDataFrame,
-                 by_columns : ColumnsType,
-                 ):
-        assert df._is_uldp()
-        self._df         = df
-        self._by_columns = by_columns
-        super().__init__(value=obj, distance=df._distance, parents=[df])
-
-    def __len__(self) -> int:
-        raise DPError("This operation is not allowed for user-grouped objects.")
-
-    @egrpc.method
-    def __getitem__(self, key: ColumnType | ColumnsType) -> PrivDataFrameGroupByUser:
-        if isinstance(key, ColumnType):
-            keys = [key]
-        elif isinstance(key, Sequence):
-            keys = list(key)
-        else:
-            raise TypeError
-
-        # TODO: column order?
-        return PrivDataFrameGroupByUser(self._value[keys], self._df, self._by_columns)
-
-    def __iter__(self) -> Iterator[tuple[Any, PrivDataFrame]]:
-        raise DPError("This operation is not allowed for user-grouped objects.")
-
-    def get_group(self, obj: Any) -> PrivDataFrame:
-        raise DPError("This operation is not allowed for user-grouped objects.")
-
-    @egrpc.method
-    def head(self, n: int = 5) -> PrivDataFrame:
-        return PrivDataFrame(data           = self._value.head(n=n),
-                             domains        = self._df.domains,
-                             distance       = self._df._distance,
-                             user_key       = self._df._user_key,
-                             user_max_freq  = _min(RealExpr(n), self._df._user_max_freq),
-                             parents        = [self._df],
-                             keep_alignment = False)
-
-@egrpc.function
-def _do_group_by(df         : PrivDataFrame,
-                 by         : ColumnType | ColumnsType,
-                 level      : int | None = None, # TODO: support multiindex?
-                 as_index   : bool       = True,
-                 sort       : bool       = True,
-                 group_keys : bool       = True,
-                 observed   : bool       = True,
-                 dropna     : bool       = True,
-                 ) -> PrivDataFrameGroupBy | PrivDataFrameGroupByUser:
-    # TODO: consider extra arguments
-    if isinstance(by, ColumnType):
-        by_columns = [by]
-    elif isinstance(by, Sequence):
-        by_columns = list(by)
-    else:
-        raise TypeError
-
-    if df.user_key in by_columns:
-        grouped = df._value.groupby(by, observed=observed)
-        return PrivDataFrameGroupByUser(grouped, df, by_columns)
-
-    else:
-        by_objs = []
-
-        for col in by_columns:
-            key_domain = df.domains[col]
-
-            if not isinstance(key_domain, CategoryDomain):
-                raise DPError("Groupby columns must be of a categorical type")
-
-            by_objs.append(list(key_domain.categories))
-
-        grouped = df._value.groupby(by, observed=False)
-        return PrivDataFrameGroupBy(grouped, df, by_columns, by_objs)

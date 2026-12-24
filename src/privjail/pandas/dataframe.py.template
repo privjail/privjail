@@ -1,0 +1,317 @@
+# Copyright 2026 TOYOTA MOTOR CORPORATION.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from __future__ import annotations
+
+import builtins
+import weakref
+from collections.abc import Sequence as SequenceABC
+from numbers import Integral
+from typing import Any, Sequence
+
+import egrpc
+import numpy as np
+import pandas as pd
+
+import privjail.runtime as privjail
+
+from ..accountant import (
+    Accountant,
+    assign_accountant,
+    init_accountant,
+    post_rule_inherit_accountant,
+    post_rule_parallel_groupby_accountant,
+)
+from ..numpy.array import PrivNDArray
+from ..numpy.domain import ndDomainFloat64, ndDomainInt64
+from ..runtime import AlignmentMismatchError, DomainMismatchError, DomainUnboundedError, none, some
+from ..scalar import PrivInt
+from ..shape import record, shapeFixed
+from ..unit import row, series_user, user
+from .aggregate import AggBound, PrivAggDataFrame, PrivAggSeries, aggScalarNat, byColumn, byValue, flat
+from .domain import (
+    BoolCategorical,
+    FloatCategorical,
+    IntAny,
+    IntCategorical,
+    IntRange,
+    PublicDomain,
+    StringCategorical,
+    ValueDomain,
+    bool,
+    float64,
+    int64,
+    interval,
+    nullableBool,
+    nullableFloat64,
+    nullableInt64,
+    nullableString,
+    nullableUInt64,
+    non_nullable_domain,
+    public_domain_view,
+    string,
+    uint64,
+)
+
+from .groupby import PrivDataFrameGroupBy
+from .series import PrivSeries
+
+
+def _check_nonnegative_int(name: str, value: int) -> None:
+    if not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a nonnegative int")
+
+
+def _normalize_optional_int(name: str, value: int | none | some[int] | None) -> none | some[int]:
+    if isinstance(value, some):
+        _check_nonnegative_int(name, value.payload)
+        return value
+    if isinstance(value, none):
+        return value
+    if value is None:
+        return none()
+    _check_nonnegative_int(name, value)
+    return some(value)
+
+
+def _transfer_remote_ref(target: object, source: object) -> bool:
+    if not hasattr(target, "__instance_ref") or not hasattr(source, "__instance_ref"):
+        return False
+    cls = type(target)
+    instance_map = getattr(cls, "__instance_map_client", None)
+    old_ref = getattr(target, "__instance_ref")
+    new_ref = getattr(source, "__instance_ref")
+    if instance_map is not None:
+        instance_map[new_ref] = weakref.ref(target)
+        instance_map[old_ref] = weakref.ref(source)
+    setattr(target, "__instance_ref", new_ref)
+    setattr(source, "__instance_ref", old_ref)
+    return True
+
+
+# @privjail: def_function "_groupby_groups_by_name" groupByColumnByNameAnyUnitDataFrameRule egrpc hook=post_rule_parallel_groupby_accountant
+# @privjail: def_function "_groupby_size_by_name" groupBySizeByNameDataFrameRule egrpc hook=post_rule_inherit_accountant
+# @privjail: def_function "_groupby_size_by_names2" groupBySizeByTwoNamesDataFrameRule egrpc hook=post_rule_inherit_accountant
+# @privjail: def_function "_groupby_sum_by_name" groupBySumByNameDataFrameRule egrpc hook=post_rule_inherit_accountant
+
+
+@egrpc.remoteclass
+class PrivDataFrame:
+    # Verified methods generated from Lean are inserted here by
+    # privjail-lean/extract_privjail_python.lean.
+    # @privjail: def_property "columns" dataFrameColumnsRule egrpc
+    # @privjail: def_property "domain" dataFrameDomainRule egrpc
+    # @privjail: def_property "unit" dataFrameUnitRule egrpc
+    # @privjail: def_property "align" dataFrameAlignRule egrpc
+    # @privjail: def_property "bound" dataFrameBoundRule egrpc
+    # @privjail: def_property "maxRecords" dataFrameMaxRecordsRule egrpc
+    # @privjail: def_property "shape" shapeDataFrameRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "is_row" isRowDataFrameRule egrpc
+    # @privjail: def_method "_col" columnByIndexDataFrameRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_user_col" columnByIndexUserDataFrameRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_col_by_name" columnByNameDataFrameRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_user_col_by_name" columnByNameUserDataFrameRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_select_columns" selectColumnsDataFrameRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_select_columns_by_name" selectColumnsByNameDataFrameRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_mask" maskDataFrameRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_user_mask" maskUserDataFrameRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_assign_column_by_name" assignColumnByNameDataFrameRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "to_row" userToRowDataFrameRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_head_rows" headRowsDataFrameRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_tail_rows" tailRowsDataFrameRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_sort_values_by_name" sortValuesByNameDataFrameRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "dropna" dropnaAnyUnitDataFrameRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_head_by_user_by_name" headByUserByNameDataFrameRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "sum" sumDataFrameRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_to_numpy_int64" dataFrameToInt64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_to_numpy_float64" dataFrameToFloat64NDArrayRule egrpc hook=post_rule_inherit_accountant
+
+    def __init__(
+        self,
+        value: pd.DataFrame,
+        domain: Sequence[ValueDomain],
+        align: int,
+        bound: int,
+        unit: row | user,
+        maxRecords: int | none | some[int] | None,
+        *,
+        accountant: Accountant[Any] | None = None,
+    ) -> None:
+        if not isinstance(value, pd.DataFrame):
+            raise TypeError("PrivDataFrame raw value must be a pd.DataFrame")
+        _check_nonnegative_int("align", align)
+        _check_nonnegative_int("bound", bound)
+        if not isinstance(unit, (row, user)):
+            raise TypeError("unit must be row() or user(...)")
+
+        self._value = value
+        self._columns = list(value.columns)
+        self._domain = list(domain)
+        self._align = align
+        self._bound = bound
+        self._unit = unit
+        self._maxRecords = _normalize_optional_int("maxRecords", maxRecords)
+        init_accountant(self, accountant)
+
+    @egrpc.property
+    def accountant(self) -> Accountant[Any]:
+        return self._accountant
+
+    @accountant.setter
+    def accountant(self, accountant: Accountant[Any]) -> None:
+        assign_accountant(self, accountant)
+
+    @property
+    def domains(self) -> dict[str, PublicDomain]:
+        return {
+            str(col): public_domain_view(domain)
+            for col, domain in zip(self._display_columns(), self._display_domain())
+        }
+
+    def _display_columns(self) -> list[str]:
+        fields = getattr(self, "__dict__", {})
+        if "_columns" in fields:
+            return [str(col) for col in self._columns]
+        if "_value" in fields:
+            return [str(col) for col in self._value.columns]
+        return list(self.columns)
+
+    def _display_domain(self) -> list[ValueDomain]:
+        fields = getattr(self, "__dict__", {})
+        if "_domain" in fields:
+            return list(self._domain)
+        return list(self.domain)
+
+    def _get_dummy_df(self, n_rows: int = 3) -> pd.DataFrame:
+        # Match the legacy REPL display: show public column metadata, never
+        # private cell values.
+        columns = self._display_columns()
+        index = list(range(n_rows)) + ["..."]
+        dummy_data = [["***" for _ in columns] for _ in range(n_rows)]
+        dummy_data.append(["..." for _ in columns])
+        return pd.DataFrame(dummy_data, index=index, columns=columns)
+
+    def __str__(self) -> str:
+        with pd.option_context("display.show_dimensions", False):
+            return self._get_dummy_df().__str__()
+
+    def __repr__(self) -> str:
+        with pd.option_context("display.show_dimensions", False):
+            return self._get_dummy_df().__repr__()
+
+    def _repr_html_(self) -> Any:
+        with pd.option_context("display.show_dimensions", False):
+            return self._get_dummy_df()._repr_html_()  # type: ignore[attr-defined]
+
+    def col(self, key: int | str) -> PrivSeries:
+        if isinstance(key, str):
+            if self.is_row():
+                return self._col_by_name(key)
+            return self._user_col_by_name(key)
+        if isinstance(key, builtins.bool) or not isinstance(key, Integral):
+            raise TypeError("PrivDataFrame.col requires an integer index or column name")
+        index = int(key)
+        if self.is_row():
+            return self._col(index)
+        return self._user_col(index)
+
+    def select_columns(self, columns: Sequence[int] | Sequence[str]) -> PrivDataFrame:
+        if isinstance(columns, (str, bytes)) or not isinstance(columns, SequenceABC):
+            raise TypeError("PrivDataFrame.select_columns requires a sequence of columns")
+        cols = list(columns)
+        if all(not isinstance(col, builtins.bool) and isinstance(col, Integral) for col in cols):
+            int_cols = [int(col) for col in cols]
+            if any(col < 0 for col in int_cols):
+                raise IndexError("PrivDataFrame.select_columns column index out of bounds")
+            return self._select_columns(int_cols)
+        if all(isinstance(col, str) for col in cols):
+            return self._select_columns_by_name(cols)
+        raise TypeError("PrivDataFrame.select_columns requires all-int or all-str columns")
+
+    def head(self, n: int) -> PrivDataFrame:
+        if isinstance(n, builtins.bool) or not isinstance(n, Integral):
+            raise TypeError("PrivDataFrame.head requires an integer row count")
+        if int(n) < 0:
+            raise ValueError("PrivDataFrame.head row count must be nonnegative")
+        return self._head_rows(int(n))
+
+    def tail(self, n: int) -> PrivDataFrame:
+        if isinstance(n, builtins.bool) or not isinstance(n, Integral):
+            raise TypeError("PrivDataFrame.tail requires an integer row count")
+        if int(n) < 0:
+            raise ValueError("PrivDataFrame.tail row count must be nonnegative")
+        return self._tail_rows(int(n))
+
+    def sort_values(self, by: str, *, ascending: bool = True) -> PrivDataFrame:
+        if not isinstance(by, str):
+            raise TypeError("PrivDataFrame.sort_values currently requires a column name")
+        if ascending is not True:
+            raise NotImplementedError("PrivDataFrame.sort_values currently supports ascending=True only")
+        return self._sort_values_by_name(by)
+
+    def groupby(self, key: str | Sequence[str]) -> PrivDataFrameGroupBy:
+        return PrivDataFrameGroupBy(self, key)
+
+    def with_column(self, key: str, value: PrivSeries) -> PrivDataFrame:
+        if not isinstance(key, str):
+            raise TypeError("PrivDataFrame.with_column requires a string column name")
+        if not isinstance(value, PrivSeries):
+            raise TypeError("PrivDataFrame.with_column requires a PrivSeries value")
+        return self._assign_column_by_name(key, value)
+
+    def __setitem__(self, key: str, value: PrivSeries) -> None:
+        updated = self.with_column(key, value)
+        if _transfer_remote_ref(self, updated):
+            return
+        self._value = updated._value
+        self._domain = updated._domain
+        self._align = updated._align
+        self._bound = updated._bound
+        self._unit = updated._unit
+        self._maxRecords = updated._maxRecords
+        if hasattr(updated, "_accountant"):
+            self._accountant = updated._accountant
+        if hasattr(updated, "_accounting_group"):
+            self._accounting_group = updated._accounting_group
+
+    def to_numpy(self) -> Any:
+        kinds = [domain.kind for domain in self.domain]
+        if not self.is_row():
+            raise DomainMismatchError("PrivDataFrame.to_numpy requires a row-level DataFrame")
+        if all(kind == "int64" for kind in kinds):
+            return self._to_numpy_int64()
+        if all(kind == "float64" for kind in kinds):
+            return self._to_numpy_float64()
+        raise DomainMismatchError("PrivDataFrame.to_numpy requires all-int64 or all-float64 columns")
+
+    @property
+    def values(self) -> Any:
+        return self.to_numpy()
+
+    def __getitem__(
+        self,
+        key: str | Sequence[str] | PrivSeries,
+    ) -> PrivSeries | PrivDataFrame:
+        if isinstance(key, PrivSeries):
+            if self.is_row():
+                return self._mask(key)
+            return self._user_mask(key)
+        if isinstance(key, str):
+            return self.col(key)
+        if isinstance(key, SequenceABC) and not isinstance(key, (str, bytes)):
+            columns = list(key)
+            if all(isinstance(col, str) for col in columns):
+                return self._select_columns_by_name(columns)
+            raise TypeError("PrivDataFrame.__getitem__ column lists must contain column names")
+        raise TypeError("PrivDataFrame.__getitem__ expects a column name, list of names, or boolean PrivSeries")

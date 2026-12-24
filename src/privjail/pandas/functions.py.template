@@ -1,0 +1,303 @@
+# Copyright 2025 TOYOTA MOTOR CORPORATION.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from __future__ import annotations
+
+import builtins
+from collections.abc import Sequence as SequenceABC
+import math
+from numbers import Integral
+from numbers import Real
+
+import egrpc
+import numpy as np
+import pandas as pd
+
+import privjail.runtime as privjail
+
+from ..accountant import post_rule_inherit_accountant
+from ..runtime import (
+    AlignmentMismatchError,
+    DomainMismatchError,
+    DomainUnboundedError,
+    error,
+    none,
+    ok,
+    some,
+)
+from ..unit import row
+from ..util import DPError
+from .aggregate import AggBound, PrivAggDataFrame, aggScalarNat, flat
+from .domain import (
+    BoolCategorical,
+    FloatCategorical,
+    FloatRange,
+    IntAny,
+    IntCategorical,
+    IntRange,
+    StringCategorical,
+    bool,
+    float64,
+    int64,
+    interval,
+    nullableBool,
+    nullableFloat64,
+    nullableInt64,
+    nullableString,
+    nullableUInt64,
+    string,
+    uint64,
+)
+from .series import PrivSeries
+
+
+# @privjail: def_function "_crosstab_verified" crosstabSeriesRule egrpc hook=post_rule_inherit_accountant
+# @privjail: def_function "_quantize_float64" quantizeFloat64SeriesRule egrpc hook=post_rule_inherit_accountant
+# @privjail: def_function "_cut_int64_nullable" cutNullableInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+# @privjail: def_function "_cut_int64_nullable_float_labels" cutNullableInt64WithFloat64LabelsSeriesRule egrpc hook=post_rule_inherit_accountant
+
+
+def _int_bin_edges(bins: SequenceABC[object]) -> list[int]:
+    if len(bins) < 2:
+        raise ValueError("cut() requires at least two bin edges")
+    out: list[int] = []
+    for edge in bins:
+        if isinstance(edge, builtins.bool) or not isinstance(edge, Integral):
+            raise NotImplementedError("privjail.cut currently supports integer bin edges only")
+        out.append(int(edge))
+    if any(lo >= hi for lo, hi in zip(out, out[1:])):
+        raise ValueError("cut() bins must be strictly increasing")
+    widths = [hi - lo for lo, hi in zip(out, out[1:])]
+    width = widths[0]
+    if any(w != width for w in widths):
+        raise NotImplementedError("privjail.cut currently supports equal-width bins only")
+    if width <= 0:
+        raise ValueError("cut() bin width must be positive")
+    return out
+
+
+def _truncate_scaled(value: float, scale_bits: int) -> int:
+    return int(value * float(2**scale_bits))
+
+
+def _float_cut_params(bins: SequenceABC[object]) -> tuple[float, float, int, int, int]:
+    if len(bins) < 2:
+        raise ValueError("cut() requires at least two bin edges")
+    edges: list[float] = []
+    for edge in bins:
+        if isinstance(edge, builtins.bool) or not isinstance(edge, Real):
+            raise NotImplementedError("privjail.cut currently supports numeric bin edges only")
+        value = float(edge)
+        if not math.isfinite(value):
+            raise ValueError("cut() float bins must be finite")
+        edges.append(value)
+    if any(lo >= hi for lo, hi in zip(edges, edges[1:])):
+        raise ValueError("cut() bins must be strictly increasing")
+    widths = [hi - lo for lo, hi in zip(edges, edges[1:])]
+    width = widths[0]
+    if any(not math.isclose(w, width, rel_tol=1e-12, abs_tol=1e-12) for w in widths):
+        raise NotImplementedError("privjail.cut currently supports equal-width bins only")
+
+    # Float cut is a visible verified composition: quantize float64
+    # values onto a dyadic integer grid, then run the equal-width
+    # nullable int64 cut rule. Public output labels remain UInt64 bin
+    # ids unless explicit float labels are supplied.
+    scale_bits = 20
+    lo_q = _truncate_scaled(edges[0], scale_bits)
+    hi_q = _truncate_scaled(edges[-1], scale_bits)
+    width_q = max(1, _truncate_scaled(width, scale_bits))
+    if lo_q > hi_q:
+        raise ValueError("cut() quantized float bin bounds are invalid")
+    return edges[0], edges[-1], scale_bits, lo_q, width_q
+
+
+def _float_label_key(label: float) -> str:
+    return float(label).hex()
+
+
+def _require_int64_scaled_cut_params(
+    x: PrivSeries,
+    scale_bits: int,
+    lo_q: int,
+    width_q: int,
+) -> None:
+    # Int64 input with floating bins is implemented by a public dyadic
+    # scale before the verified nullable int cut. Require a finite public
+    # input range so the scale cannot overflow Int64 silently.
+    if not isinstance(x.domain.spec, IntRange):
+        raise DPError("privjail.cut with float bins currently requires int64 range metadata")
+    lo = x.domain.spec.interval.lo
+    hi = x.domain.spec.interval.hi
+    if lo is None or hi is None:
+        raise DPError("privjail.cut with float bins currently requires bounded int64 range metadata")
+    scale = 2**scale_bits
+    int64_lo = -(2**63)
+    int64_hi = 2**63 - 1
+    if lo * scale < int64_lo or hi * scale > int64_hi:
+        raise ValueError("cut() int64 domain range overflows after dyadic scaling")
+    if lo_q < int64_lo or lo_q > int64_hi:
+        raise ValueError("cut() quantized bin lower bound is outside Int64 range")
+    if width_q <= 0 or width_q > int64_hi:
+        raise ValueError("cut() quantized bin width is outside Int64 range")
+
+
+def _normalize_cut_float_labels(labels: SequenceABC[object] | bool | None, nbins: int) -> list[float] | None:
+    if labels is False:
+        return None
+    if labels is None:
+        # The verified rule returns UInt64 bin ids instead of pandas
+        # Interval labels.
+        return None
+    if isinstance(labels, (str, bytes)) or not isinstance(labels, SequenceABC):
+        raise NotImplementedError("privjail.cut currently supports UInt64 or float categorical labels only")
+    if len(labels) != nbins:
+        raise ValueError("cut() labels must have one entry per bin")
+    expected = list(range(nbins))
+    actual: list[int] = []
+    all_integral = True
+    for label in labels:
+        if isinstance(label, builtins.bool) or not isinstance(label, Integral):
+            all_integral = False
+            break
+        actual.append(int(label))
+    if all_integral:
+        if actual != expected:
+            raise NotImplementedError("privjail.cut currently supports labels [0, ..., nbins-1] or float labels")
+        return None
+
+    float_labels: list[float] = []
+    for label in labels:
+        if isinstance(label, builtins.bool) or not isinstance(label, Real):
+            raise NotImplementedError("privjail.cut currently supports UInt64 or float categorical labels only")
+        value = float(label)
+        if not math.isfinite(value):
+            raise ValueError("cut() float labels must be finite")
+        float_labels.append(value)
+    if len({_float_label_key(label) for label in float_labels}) != len(float_labels):
+        raise ValueError("cut() float labels must have unique IEEE-754 bit patterns")
+    return float_labels
+
+
+def cut(
+    x: PrivSeries,
+    bins: list[int | float],
+    right: bool = True,
+    labels: list[int | float] | bool | None = None,
+    retbins: bool = False,
+    precision: int = 3,
+    include_lowest: bool = False,
+) -> PrivSeries:
+    # Copy-first public API shape from legacy `privjail.pandas.functions.cut`.
+    # Only Lean-verified equal-width numeric binning is exposed here. Values
+    # outside the edge range become nullable NA, matching pandas
+    # `cut(..., right=False)` before a visible `dropna()`.
+    if retbins:
+        raise NotImplementedError("privjail.cut currently does not support retbins=True")
+    if right is not False:
+        raise NotImplementedError("privjail.cut currently supports right=False only")
+    if precision != 3:
+        raise NotImplementedError("privjail.cut currently ignores only the default precision")
+    _ = include_lowest
+
+    if isinstance(bins, (str, bytes)) or not isinstance(bins, SequenceABC):
+        raise TypeError("cut() bins must be a sequence of numeric edges")
+    nbins = len(bins) - 1
+    float_labels = _normalize_cut_float_labels(labels, nbins)
+
+    if x.domain.kind == "int64":
+        if all(not isinstance(edge, builtins.bool) and isinstance(edge, Integral) for edge in bins):
+            edges = _int_bin_edges(bins)
+            if float_labels is not None:
+                return _cut_int64_nullable_float_labels(x, edges[0], edges[1] - edges[0], nbins, float_labels)
+            return _cut_int64_nullable(x, edges[0], edges[1] - edges[0], nbins)
+        else:
+            _lo, _hi, scale_bits, lo_q, width_q = _float_cut_params(bins)
+            _require_int64_scaled_cut_params(x, scale_bits, lo_q, width_q)
+            scaled = x * (2**scale_bits)
+            if float_labels is not None:
+                return _cut_int64_nullable_float_labels(scaled, lo_q, width_q, nbins, float_labels)
+            return _cut_int64_nullable(scaled, lo_q, width_q, nbins)
+
+    if x.domain.kind == "float64":
+        lo, hi, scale_bits, lo_q, width_q = _float_cut_params(bins)
+        if not isinstance(x.domain.spec, FloatRange):
+            raise DPError("privjail.cut currently requires float64 range metadata")
+        domain_interval = x.domain.spec.interval
+        # Quantize over the declared input range, not the bin range.  This
+        # keeps valid out-of-window cells outside the integer cut interval
+        # instead of clipping them into boundary bins.
+        quantized = _quantize_float64(
+            x,
+            domain_interval.lo,
+            domain_interval.hi,
+            scale_bits,
+        )
+        if float_labels is not None:
+            return _cut_int64_nullable_float_labels(quantized, lo_q, width_q, nbins, float_labels)
+        return _cut_int64_nullable(quantized, lo_q, width_q, nbins)
+
+    raise DPError("privjail.cut currently requires an int64 or float64 PrivSeries")
+
+
+def crosstab(
+    index: PrivSeries,
+    columns: PrivSeries,
+    values: PrivSeries | None = None,
+    rownames: list[str] | None = None,
+    colnames: list[str] | None = None,
+    *,
+    aggfunc: None = None,
+    margins: bool = False,
+    margins_name: str = "All",
+    dropna: bool = True,
+    normalize: bool | str | int = False,
+) -> PrivAggDataFrame:
+    # Copy-first port of src/privjail/pandas/functions.py:crosstab.
+    # ULDP is not part of the current object model.
+
+    if normalize is not False:
+        raise NotImplementedError("privjail.crosstab currently supports normalize=False only")
+
+    if values is not None or aggfunc is not None:
+        raise NotImplementedError("privjail.crosstab currently supports count aggregation only")
+
+    if margins:
+        # Sensitivity must be managed separately for value counts and margins
+        raise DPError("`margins=True` is not supported. Please manually calculate margins after adding noise.")
+
+    # The verified rule currently fixes pandas `rownames=None`,
+    # `colnames=None`, and `dropna=True`.
+    if rownames is not None or colnames is not None:
+        raise NotImplementedError
+    if dropna is not True:
+        raise NotImplementedError
+
+    # Categorical metadata is carried by the Lean-backed domain spec
+    # classes rather than legacy CategoryDomain.
+    if not isinstance(index.domain.spec, (IntCategorical, BoolCategorical, StringCategorical)):
+        raise DPError("Series for crosstab() must be of a categorical type")
+
+    if isinstance(columns.domain.spec, StringCategorical):
+        pass
+    elif isinstance(columns.domain.spec, (IntCategorical, BoolCategorical)):
+        # RawDataFrame column labels are `List String`, so this initial
+        # verified crosstab scope rejects non-string columns.
+        raise DPError("Series for crosstab() currently requires string categorical columns")
+    else:
+        raise DPError("Series for crosstab() must be of a categorical type")
+
+    # Alignment and sensitivity are checked by the verified
+    # crosstabSeriesRule instead of hand-written pandas plumbing.
+    _ = margins_name
+    return _crosstab_verified(index, columns)

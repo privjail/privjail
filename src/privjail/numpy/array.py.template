@@ -1,0 +1,928 @@
+# Copyright 2026 TOYOTA MOTOR CORPORATION.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from typing import Any
+
+import egrpc
+import numpy as np
+
+import privjail.runtime as privjail  # noqa: F401
+
+from ..accountant import Accountant, assign_accountant, init_accountant, post_rule_inherit_accountant
+from ..pandas.aggregate import AggBound, aggScalarNat, flat
+from ..runtime import (
+    AlignmentMismatchError,
+    DomainMismatchError,
+    DomainUnboundedError,
+    ShapeMismatchError,
+    error,
+    none,
+    ok,
+    some,
+)
+from ..runtime import eval_context as _pj_eval_context
+from ..scalar import PrivDimInt, PrivInt
+from ..shape import PrivDim, record, shapeFixed
+from .aggregate import PrivAggNDArray
+from .domain import (
+    ndDomainFloat64,
+    ndDomainInt64,
+    ndDomainUInt64,
+    ndFloat64LatticeProvenance as NDArrayFloat64LatticeProvenance,
+)
+from .storage import privNDArrayStorageLatticeFloat64, privNDArrayStoragePlain
+
+NDArrayDomain = ndDomainInt64 | ndDomainFloat64 | ndDomainUInt64
+_INT64_MAX_ABS = 9223372036854775807
+_EXACT_BINARY64_INT_BOUND = 9007199254740992
+_DESCALE_SCALE_MAX = 52
+_QUANTIZE_CAST_LIMIT = 4611686018427387904.0
+
+
+class _PlainNDArrayStorage(privNDArrayStoragePlain):
+    pass
+
+
+# @privjail: def_function "_gather_public_float" gatherPublicFloat64NDArrayRule egrpc hook=post_rule_inherit_accountant
+
+
+def _check_nonnegative_int(name: str, value: int) -> None:
+    if not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a nonnegative int")
+
+
+def _normalize_optional_int(name: str, value: int | none | some[int] | None) -> none | some[int]:
+    if isinstance(value, some):
+        _check_nonnegative_int(name, value.payload)
+        return value
+    if isinstance(value, none):
+        return value
+    if value is None:
+        return none()
+    _check_nonnegative_int(name, value)
+    return some(value)
+
+
+def _clip_int_bound(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError("NDArray int64 row clipping bound must be an int")
+    if value < 0:
+        raise ValueError("NDArray row clipping bound must be nonnegative")
+    return value
+
+
+def _clip_float_bound(value: object) -> float:
+    if isinstance(value, bool):
+        raise TypeError("NDArray float64 row clipping bound must be numeric")
+    try:
+        out = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise TypeError("NDArray float64 row clipping bound must be numeric") from exc
+    if out < 0 or not np.isfinite(out):
+        raise ValueError("NDArray row clipping bound must be nonnegative and finite")
+    return out
+
+
+def _float_scalar_const(value: object) -> float:
+    if isinstance(value, bool):
+        raise TypeError("NDArray float64 scalar constant must be numeric")
+    try:
+        out = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise TypeError("NDArray float64 scalar constant must be numeric") from exc
+    if not np.isfinite(out):
+        raise ValueError("NDArray float64 scalar constant must be finite")
+    return out
+
+
+def _float64_public_matrix(value: object) -> np.ndarray[Any, Any]:
+    out = np.asarray(value)
+    if out.dtype != np.dtype("float64"):
+        raise TypeError("public matrix operand must have dtype float64")
+    if out.ndim != 2:
+        raise ValueError("public matrix operand must be rank 2")
+    return out
+
+
+def _is_rank3_broadcast_mul_shape(left: Sequence[PrivDim], right: Sequence[PrivDim]) -> bool:
+    return (
+        len(left) == 3
+        and len(right) == 3
+        and isinstance(left[0], record)
+        and isinstance(right[0], record)
+        and isinstance(left[1], shapeFixed)
+        and isinstance(left[2], shapeFixed)
+        and isinstance(right[1], shapeFixed)
+        and isinstance(right[2], shapeFixed)
+        and left[2].n == 1
+        and right[1].n == 1
+    )
+
+
+def _is_row_keepdims_broadcast_shape(left: Sequence[PrivDim], right: Sequence[PrivDim]) -> bool:
+    return (
+        len(left) == 2
+        and len(right) == 2
+        and isinstance(left[0], record)
+        and isinstance(right[0], record)
+        and isinstance(left[1], shapeFixed)
+        and isinstance(right[1], shapeFixed)
+        and right[1].n == 1
+    )
+
+
+def _option_payload_int(value: object) -> int | None:
+    if isinstance(value, some):
+        return int(value.payload)
+    return None
+
+
+def _option_payload_float(value: object) -> float | None:
+    if isinstance(value, some):
+        return float(value.payload)
+    return None
+
+
+def _float_ceil_mag_nat(value: float) -> int:
+    out = max(int(np.ceil(abs(value))), 0)
+    return 1 if out == 0 else out
+
+
+def _budget_k(cap: int, base: int, width: int) -> int:
+    bits = int(base).bit_length()
+    return 0 if cap <= bits else (cap - bits) // width
+
+
+def _quantize_auto_k(B: float, n: int, D: int, l1: object, l2: object) -> int:
+    cell = _float_ceil_mag_nat(B)
+    k = _budget_k(52, int(n) * cell, 1)
+    l1_bound = _option_payload_float(l1)
+    if l1_bound is not None:
+        k = min(
+            k,
+            _budget_k(62, int(D) * cell, 1),
+            _budget_k(62, cell * _float_ceil_mag_nat(l1_bound), 2),
+        )
+    l2_bound = _option_payload_float(l2)
+    if l2_bound is not None:
+        k = min(
+            k,
+            _budget_k(62, int(D) * cell * cell, 2),
+            _budget_k(62, cell * _float_ceil_mag_nat(l2_bound), 2),
+        )
+    return int(k)
+
+
+def _quantize_bound(k: int, value: float) -> int:
+    return int(value * float(2**int(k)))
+
+
+def _ceil_scaled_mag_nat(k: int, value: float) -> int:
+    return max(int(np.ceil(abs(value) * float(2**int(k)))), 0)
+
+
+def _nat_ceil_sqrt(value: int) -> int:
+    root = math.isqrt(max(int(value), 0))
+    return root if root * root == value else root + 1
+
+
+def _quantize_l1_clip_radius(k: int, D: int, C: float) -> int:
+    return _ceil_scaled_mag_nat(k, C) + int(D)
+
+
+def _quantize_l2_clip_radius(k: int, D: int, C: float) -> int:
+    return _ceil_scaled_mag_nat(k, C) + _nat_ceil_sqrt(int(D))
+
+
+def _quantize_range_guard_ok(lo: float, hi: float, k: int) -> bool:
+    scaled_lo = lo * float(2**int(k))
+    scaled_hi = hi * float(2**int(k))
+    return (
+        lo <= hi
+        and np.isfinite(lo)
+        and np.isfinite(hi)
+        and _quantize_bound(k, lo) <= _quantize_bound(k, hi)
+        and np.isfinite(scaled_lo)
+        and np.isfinite(scaled_hi)
+        and -_QUANTIZE_CAST_LIMIT <= scaled_lo
+        and scaled_hi <= _QUANTIZE_CAST_LIMIT
+    )
+
+
+def _int64_nat_guard_ok(value: int) -> bool:
+    return int(value) <= _INT64_MAX_ABS
+
+
+def _exact_binary64_nat_guard_ok(value: int) -> bool:
+    return int(value) <= _EXACT_BINARY64_INT_BOUND
+
+
+def _float_quantize_params(v: "PrivNDArray") -> tuple[float, int, int, object, object] | None:
+    pshape = list(v.pshape)
+    domain = v.domain
+    max_records = _option_payload_int(v.maxRecords)
+    if (
+        len(pshape) == 2
+        and isinstance(pshape[0], record)
+        and isinstance(pshape[1], shapeFixed)
+        and isinstance(domain, ndDomainFloat64)
+        and domain.finite
+        and isinstance(domain.linf, some)
+        and max_records is not None
+    ):
+        return (float(domain.linf.payload), int(max_records), int(pshape[1].n), domain.l1, domain.l2)
+    return None
+
+
+def _l1_clip_lattice_quantize_k(v: "PrivNDArray", C: float) -> int:
+    params = _float_quantize_params(v)
+    if params is None:
+        raise DomainUnboundedError()
+    B, n, D, l1, l2 = params
+    k0 = min(_quantize_auto_k(B, n, D, l1, l2), _DESCALE_SCALE_MAX)
+    for k in range(k0, -1, -1):
+        cell_bound = max(abs(_quantize_bound(k, -B)), abs(_quantize_bound(k, B)))
+        radius = _quantize_l1_clip_radius(k, D, C)
+        if (
+            _quantize_range_guard_ok(-B, B, k)
+            and _int64_nat_guard_ok(radius)
+            and _int64_nat_guard_ok(D * cell_bound)
+            and _int64_nat_guard_ok(cell_bound * radius)
+        ):
+            return k
+    raise DomainUnboundedError()
+
+
+def _l2_clip_lattice_quantize_k(v: "PrivNDArray", C: float) -> int:
+    params = _float_quantize_params(v)
+    if params is None:
+        raise DomainUnboundedError()
+    B, n, D, l1, l2 = params
+    k0 = min(_quantize_auto_k(B, n, D, l1, l2), _DESCALE_SCALE_MAX)
+    for k in range(k0, -1, -1):
+        cell_bound = max(abs(_quantize_bound(k, -B)), abs(_quantize_bound(k, B)))
+        radius = _quantize_l2_clip_radius(k, D, C)
+        if (
+            _quantize_range_guard_ok(-B, B, k)
+            and _int64_nat_guard_ok(radius)
+            and _int64_nat_guard_ok(D * cell_bound * cell_bound)
+            and _int64_nat_guard_ok(cell_bound * radius)
+        ):
+            return k
+    raise DomainUnboundedError()
+
+
+def _clip_lattice_quantize_k_option(v: "PrivNDArray", lo: float, hi: float) -> int | None:
+    params = _float_quantize_params(v)
+    if params is None:
+        return None
+    B, n, D, l1, l2 = params
+    k0 = min(_quantize_auto_k(B, n, D, l1, l2), _DESCALE_SCALE_MAX)
+    for k in range(k0, -1, -1):
+        qlo = _quantize_bound(k, lo)
+        qhi = _quantize_bound(k, hi)
+        if (
+            _quantize_range_guard_ok(-B, B, k)
+            and _quantize_range_guard_ok(lo, hi, k)
+            and _exact_binary64_nat_guard_ok(max(abs(qlo), abs(qhi)))
+        ):
+            return k
+    return None
+
+
+def _matmul_lattice_quantize_k_from_metadata(
+    Bx: float,
+    nx: int,
+    Dx: int,
+    l1x: object,
+    l2x: object,
+    By: float,
+    ny: int,
+    Dy: int,
+    l1y: object,
+    l2y: object,
+    Cx: float,
+    Cy: float,
+    ord: int = 2,
+) -> int:
+    kx = _quantize_auto_k(Bx, nx, Dx, l1x, l2x)
+    ky = _quantize_auto_k(By, ny, Dy, l1y, l2y)
+    k0 = min(kx, ky, 26)
+    if ord == 2:
+        radius_fn = _quantize_l2_clip_radius
+    elif ord == 1:
+        radius_fn = _quantize_l1_clip_radius
+    else:
+        raise ValueError("private matmul supports ord=1 or ord=2 only")
+    for k in range(k0, -1, -1):
+        cell = radius_fn(k, Dx, Cx) * radius_fn(k, Dy, Cy)
+        if min(nx, ny) * cell <= _EXACT_BINARY64_INT_BOUND:
+            return k
+    raise DomainUnboundedError()
+
+
+def _common_matmul_norm_bounds(
+    left: NDArrayDomain, right: NDArrayDomain
+) -> tuple[int, float | int, float | int] | None:
+    if isinstance(left, ndDomainInt64) and isinstance(right, ndDomainInt64):
+        if isinstance(left.l2, some) and isinstance(right.l2, some):
+            return (2, int(left.l2.payload), int(right.l2.payload))
+        if isinstance(left.l1, some) and isinstance(right.l1, some):
+            return (1, int(left.l1.payload), int(right.l1.payload))
+        return None
+    if isinstance(left, ndDomainFloat64) and isinstance(right, ndDomainFloat64):
+        if isinstance(left.l2, some) and isinstance(right.l2, some):
+            return (2, float(left.l2.payload), float(right.l2.payload))
+        if isinstance(left.l1, some) and isinstance(right.l1, some):
+            return (1, float(left.l1.payload), float(right.l1.payload))
+    return None
+
+
+def _matmul_int64_lattice_agg_params_ok(
+    left_pshape: Sequence[PrivDim],
+    left_align: int,
+    left_domain: NDArrayDomain,
+    left_max_records: none | some[int],
+    right_pshape: Sequence[PrivDim],
+    right_align: int,
+    right_domain: NDArrayDomain,
+    right_max_records: none | some[int],
+) -> bool:
+    if left_align != right_align:
+        return False
+    if not (
+        len(left_pshape) == 2
+        and isinstance(left_pshape[0], shapeFixed)
+        and isinstance(left_pshape[1], record)
+        and len(right_pshape) == 2
+        and isinstance(right_pshape[0], record)
+        and isinstance(right_pshape[1], shapeFixed)
+    ):
+        return False
+    nl = _option_payload_int(left_max_records)
+    nr = _option_payload_int(right_max_records)
+    if nl is None or nr is None:
+        return False
+    common = _common_matmul_norm_bounds(left_domain, right_domain)
+    if common is None:
+        return False
+    _, Cx, Cy = common
+    cell = int(Cx) * int(Cy)
+    total = min(nl, nr) * cell
+    return total <= _INT64_MAX_ABS and total <= _EXACT_BINARY64_INT_BOUND
+
+
+def _record_head_width(pshape: Sequence[PrivDim]) -> int:
+    match list(pshape):
+        case [record(), shapeFixed(D)]:
+            return int(D)
+        case _:
+            raise ShapeMismatchError("expected [record(), shapeFixed(D)]")
+
+
+def _reshape_args(shape: tuple[object, ...]) -> tuple[PrivDimInt, list[int]]:
+    if len(shape) == 1 and isinstance(shape[0], Sequence) and not isinstance(shape[0], (str, bytes)):
+        shape = tuple(shape[0])
+    if not shape:
+        raise TypeError("PrivNDArray.reshape requires a shape")
+    dim = shape[0]
+    if not isinstance(dim, PrivDimInt):
+        raise TypeError("PrivNDArray.reshape currently requires arr.shape[0] as the first dimension")
+    suffix: list[int] = []
+    for axis in shape[1:]:
+        if isinstance(axis, bool) or not isinstance(axis, int):
+            raise TypeError("PrivNDArray.reshape suffix dimensions must be public ints")
+        suffix.append(axis)
+    return dim, suffix
+
+
+@egrpc.remoteclass
+class PrivNDArray:
+    # Verified methods generated from Lean are inserted here by
+    # privjail-lean/extract_privjail_python.lean.
+    # @privjail: def_property "pshape" ndArrayPShapeRule egrpc
+    # @privjail: def_property "align" ndArrayAlignRule egrpc
+    # @privjail: def_property "bound" ndArrayBoundRule egrpc
+    # @privjail: def_property "domain" ndArrayDomainRule egrpc
+    # @privjail: def_property "maxRecords" ndArrayMaxRecordsRule egrpc
+    # @privjail: def_method "_public_shape" ndArrayPublicShapeRule egrpc
+    # @privjail: def_method "copy" identityNDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "verified_bound" ndArrayBoundRule egrpc
+    # @privjail: def_method "verified_identity" identityNDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_record_axis_size" ndArrayRecordAxisSizeRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_reshape_verified" reshapeNDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "transpose" transposeNDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_l1_clip_int64" clipL1RowsInt64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_l2_clip_int64" clipL2RowsInt64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_l2_normalize_int64" normalizeL2RowsInt64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_clip_float_nd" clipFloat64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_clip_float_lattice_nd" clipFloat64LatticeNDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_sum_rows_l1" sumRowsL1NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_sum_rows_l2" sumRowsL2NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_lattice_float64_provenance" latticeProvenanceFloat64NDArrayRule egrpc
+    # @privjail: def_method "_lattice_float64_witness" latticeWitnessFloat64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_lattice_float64_scale_k" latticeScaleKFloat64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_materialize_float64_nd" materializeFloat64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_quantize_float_nd" quantizeFloat64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_quantize_float_nd_with_k" quantizeFloat64WithKNDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_matmul_priv_int64_lattice_agg" matMulInt64LatticeNDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_sub_float_nd" subFloat64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_sub_by_rows_keepdims_float_nd" subByRowsKeepdimsFloat64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_div_by_rows_keepdims_float_nd" divByRowsKeepdimsFloat64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_mul_float_nd" mulFloat64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_broadcast_mul_rank3_nd" broadcastMulRank3Float64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_normalize_int64_lattice" normalizeL2Int64LatticeNDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_normalize_float64_lattice" normalizeL2Float64LatticeNDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_normalize_int64_l1_lattice" normalizeL1Int64LatticeNDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_normalize_float64_l1_lattice" normalizeL1Float64LatticeNDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_max_rows_keepdims_float_nd" maxRowsKeepdimsFloat64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_sum_rows_keepdims_float_nd" sumRowsKeepdimsFloat64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_exp_float_nd" expFloat64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_matmul_float_nd" matMulFloat64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_concat_axis1" concatAxis1Float64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_max_const_float_nd" maxConstFloat64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_gt_const_float_nd" gtConstFloat64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_mul_const_float_nd" mulConstFloat64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_nan_to_num_uniform_float_nd" sanitizeFloat64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_add_const_float_nd" addConstFloat64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_div_const_float_nd" divConstFloat64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_astype_float64_from_int64" castInt64ToFloat64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_descale_int64_nd_to_float64" descaleInt64ToFloat64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_astype_uint64_from_int64" castInt64ToUInt64NDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_clip_uint64" clipUInt64WithIntBoundsNDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_histogramdd_int64" histogramDDInt64NDArrayRule egrpc hook=post_rule_inherit_accountant
+
+    __array_priority__ = 1000
+
+    def __init__(
+        self,
+        value: np.ndarray[Any, Any] | None = None,
+        pshape: Sequence[PrivDim] | None = None,
+        align: int = 0,
+        bound: int = 0,
+        domain: NDArrayDomain | None = None,
+        maxRecords: int | none | some[int] | None = None,
+        *,
+        storage: object | None = None,
+        accountant: Accountant[Any] | None = None,
+    ) -> None:
+        storage_obj: object | None = None
+        if value is not None and storage is not None:
+            raise TypeError("PrivNDArray accepts either value or storage, not both")
+        if storage is not None:
+            if isinstance(storage, privNDArrayStoragePlain):
+                storage_obj = storage
+                value = storage.value  # type: ignore[assignment]
+            elif isinstance(storage, privNDArrayStorageLatticeFloat64):
+                storage_obj = storage
+                value = storage.raw  # type: ignore[assignment]
+            else:
+                value = storage  # type: ignore[assignment]
+        if not isinstance(value, np.ndarray):
+            raise TypeError("PrivNDArray raw value must be an np.ndarray")
+        if pshape is None:
+            raise TypeError("PrivNDArray.pshape is required")
+        if domain is None:
+            raise TypeError("PrivNDArray.domain is required")
+        _check_nonnegative_int("align", align)
+        _check_nonnegative_int("bound", bound)
+        value.setflags(write=False)
+
+        self._storage = storage_obj if storage_obj is not None else _PlainNDArrayStorage(value)
+        self._pshape = list(pshape)
+        self._align = align
+        self._bound = bound
+        self._domain = domain
+        self._maxRecords = _normalize_optional_int("maxRecords", maxRecords)
+        init_accountant(self, accountant)
+
+    @property
+    def _value(self) -> np.ndarray[Any, Any]:
+        """Compatibility view derived from the canonical ndarray storage."""
+        value = self._storage.value
+        if not isinstance(value, np.ndarray):  # Defensive guard for custom storage objects.
+            raise TypeError("PrivNDArray storage value must be an np.ndarray")
+        return value
+
+    @property
+    def storage(self) -> object:
+        return self._storage
+
+    @storage.setter
+    def storage(self, storage: object) -> None:
+        self._storage = storage
+
+    @egrpc.property
+    def accountant(self) -> Accountant[Any]:
+        return self._accountant
+
+    @accountant.setter
+    def accountant(self, accountant: Accountant[Any]) -> None:
+        assign_accountant(self, accountant)
+
+    def _row_clip(self, C: object, ord_: int) -> "PrivNDArray":
+        domain = self.domain
+        if isinstance(domain, ndDomainInt64):
+            if ord_ == 1:
+                return self._l1_clip_int64(_clip_int_bound(C))
+            if ord_ == 2:
+                return self._l2_clip_int64(_clip_int_bound(C))
+        elif isinstance(domain, ndDomainFloat64):
+            if ord_ == 1:
+                return self._l1_clip_float64_lattice(_clip_float_bound(C))
+            if ord_ == 2:
+                return self._l2_clip_float64_lattice(_clip_float_bound(C))
+        raise DomainMismatchError("row clip requires int64 or float64 NDArray domain")
+
+    def _l1_clip(self, C: object) -> "PrivNDArray":
+        return self._row_clip(C, 1)
+
+    def _l2_clip(self, C: object) -> "PrivNDArray":
+        return self._row_clip(C, 2)
+
+    def _row_clip_float64_lattice(self, C: float, ord_: int) -> "PrivNDArray":
+        """Clip float rows through the verified int64 lattice path.
+
+        The public operation is still a row-wise float clip. Internally,
+        the rule boundary first maps finite, publicly bounded float cells
+        onto a dyadic int64 lattice, applies the proven int64 row clip,
+        and returns a lattice-backed float64 view. The float view is
+        materialized only when a later operation explicitly leaves the
+        lattice path. This is where the output L1/L2 fact becomes
+        proof-bearing instead of a float declaration.
+        """
+        if ord_ == 1:
+            scale = _l1_clip_lattice_quantize_k(self, float(C))
+            radius_fn = _quantize_l1_clip_radius
+            clip_method = "_l1_clip_int64"
+        elif ord_ == 2:
+            scale = _l2_clip_lattice_quantize_k(self, float(C))
+            radius_fn = _quantize_l2_clip_radius
+            clip_method = "_l2_clip_int64"
+        else:
+            raise ValueError("row lattice clip supports ord=1 or ord=2 only")
+
+        quantized, scale = self._quantize_float_nd_with_k(int(scale))
+        D = _record_head_width(self.pshape)
+        radius = radius_fn(int(scale), int(D), float(C))
+        clipped = getattr(quantized, clip_method)(int(radius))
+        return clipped._descale_int64_nd_to_float64(int(scale))
+
+    def _l1_clip_float64_lattice(self, C: float) -> "PrivNDArray":
+        return self._row_clip_float64_lattice(C, 1)
+
+    def _l2_clip_float64_lattice(self, C: float) -> "PrivNDArray":
+        return self._row_clip_float64_lattice(C, 2)
+
+    def normalize(self, ord: int = 2) -> "PrivNDArray":
+        if ord == 2:
+            int_method = self._normalize_int64_lattice
+            float_method = self._normalize_float64_lattice
+        elif ord == 1:
+            int_method = self._normalize_int64_l1_lattice
+            float_method = self._normalize_float64_l1_lattice
+        else:
+            raise ValueError("PrivNDArray.normalize supports ord=1 or ord=2 only")
+        if isinstance(self.domain, ndDomainInt64):
+            return int_method()
+        if isinstance(self.domain, ndDomainFloat64):
+            return float_method()
+        raise DomainMismatchError("PrivNDArray.normalize requires int64 or float64 domain")
+
+    @property
+    def shape(self) -> tuple[object, ...]:
+        dims: list[object] = []
+        for dim in self._public_shape():
+            if isinstance(dim, none):
+                dims.append(self._record_axis_size())
+            elif isinstance(dim, some):
+                dims.append(int(dim.payload))
+            else:
+                raise TypeError("PrivNDArray shape metadata must be none() or some(int)")
+        return tuple(dims)
+
+    @property
+    def ndim(self) -> int:
+        return len(self._public_shape())
+
+    @property
+    def T(self) -> "PrivNDArray":
+        return self.transpose()
+
+    def reshape(self, *shape: object) -> "PrivNDArray":
+        dim, suffix = _reshape_args(shape)
+        return self._reshape_verified(dim, suffix)
+
+    def _materialize_lattice_float64_if_needed(self) -> "PrivNDArray":
+        if not isinstance(self.domain, ndDomainFloat64):
+            return self
+        has_provenance, _provenance = self._lattice_float64_provenance()
+        if has_provenance:
+            return self._materialize_float64_nd()
+        return self
+
+    def __getitem__(self, idx: object) -> object:
+        if not isinstance(idx, tuple):
+            raise TypeError("PrivNDArray indexing currently supports only full-slice None insertion")
+        if self.ndim != 2:
+            raise NotImplementedError("PrivNDArray None insertion currently supports rank-2 arrays")
+        if idx == (slice(None), slice(None), None):
+            return self.reshape(self.shape[0], self.shape[1], 1)
+        if idx == (slice(None), None, slice(None)):
+            return self.reshape(self.shape[0], 1, self.shape[1])
+        raise NotImplementedError("PrivNDArray indexing currently supports x[:, :, None] and x[:, None, :]")
+
+    def sum(self, axis: int = 0, keepdims: bool = False) -> Any:
+        if axis == 1 and keepdims:
+            if not isinstance(self.domain, ndDomainFloat64):
+                raise DomainMismatchError("PrivNDArray.sum(axis=1, keepdims=True) requires float64 domain")
+            return self._materialize_lattice_float64_if_needed()._sum_rows_keepdims_float_nd()
+        if axis != 0 or keepdims:
+            raise NotImplementedError(
+                "PrivNDArray.sum currently supports axis=0 or axis=1 with keepdims=True"
+            )
+        if isinstance(self.domain, ndDomainFloat64):
+            has_provenance, lattice_bounds = self._lattice_float64_provenance()
+            if has_provenance:
+                witness = self._lattice_float64_witness()
+                witness_domain = witness.domain
+                scale = self._lattice_float64_scale_k()
+                if isinstance(lattice_bounds.l2, some) and isinstance(witness_domain.l2, some):
+                    return witness._sum_rows_l2()._descale_int64_to_float64(int(scale))
+                if isinstance(lattice_bounds.l1, some) and isinstance(witness_domain.l1, some):
+                    return witness._sum_rows_l1()._descale_int64_to_float64(int(scale))
+
+            quantized, scale = self._quantize_float_nd()
+            if isinstance(self.domain.l2, some):
+                l2_bound = _option_payload_float(self.domain.l2)
+                if l2_bound is None:
+                    raise DomainUnboundedError(
+                        "PrivNDArray.sum(axis=0) float64 quantize step lost the input L2 bound"
+                    )
+                D = _record_head_width(self.pshape)
+                radius = _quantize_l2_clip_radius(int(scale), int(D), l2_bound)
+                agg = quantized._l2_clip_int64(int(radius))._sum_rows_l2()
+            elif isinstance(self.domain.l1, some):
+                l1_bound = _option_payload_float(self.domain.l1)
+                if l1_bound is None:
+                    raise DomainUnboundedError(
+                        "PrivNDArray.sum(axis=0) float64 quantize step lost the input L1 bound"
+                    )
+                D = _record_head_width(self.pshape)
+                radius = _quantize_l1_clip_radius(int(scale), int(D), l1_bound)
+                agg = quantized._l1_clip_int64(int(radius))._sum_rows_l1()
+            else:
+                raise DomainUnboundedError(
+                    "PrivNDArray.sum(axis=0) float64 input needs a declared L1 or L2 bound"
+                )
+            return agg._descale_int64_to_float64(int(scale))
+        if not isinstance(self.domain, ndDomainInt64):
+            raise DomainMismatchError("PrivNDArray.sum(axis=0) currently requires int64 domain")
+        if isinstance(self.domain.l1, some):
+            return self._sum_rows_l1()
+        if isinstance(self.domain.l2, some):
+            return self._sum_rows_l2()
+        if _option_payload_int(self.maxRecords) is None:
+            raise NotImplementedError("PrivNDArray.sum(axis=0) requires maxRecords")
+        else:
+            raise NotImplementedError("PrivNDArray.sum(axis=0) requires l1/l2-clipped int64 input")
+
+    def max(self, axis: int | None = None, keepdims: bool = False) -> "PrivNDArray":
+        if axis == 1 and keepdims:
+            if not isinstance(self.domain, ndDomainFloat64):
+                raise DomainMismatchError("PrivNDArray.max(axis=1, keepdims=True) requires float64 domain")
+            return self._materialize_lattice_float64_if_needed()._max_rows_keepdims_float_nd()
+        raise NotImplementedError("PrivNDArray.max currently supports axis=1, keepdims=True")
+
+    def __isub__(self, other: object) -> "PrivNDArray":
+        return self.__sub__(other)
+
+    def __sub__(self, other: object) -> "PrivNDArray":
+        if not isinstance(other, PrivNDArray):
+            raise TypeError("PrivNDArray subtraction requires another PrivNDArray")
+        if not isinstance(self.domain, ndDomainFloat64) or not isinstance(other.domain, ndDomainFloat64):
+            raise DomainMismatchError("PrivNDArray subtraction currently requires float64 domains")
+        left = self._materialize_lattice_float64_if_needed()
+        right = other._materialize_lattice_float64_if_needed()
+        if _is_row_keepdims_broadcast_shape(left.pshape, right.pshape):
+            return left._sub_by_rows_keepdims_float_nd(right)
+        return left._sub_float_nd(right)
+
+    def __mul__(self, other: object) -> "PrivNDArray":
+        if isinstance(other, PrivNDArray):
+            if not isinstance(self.domain, ndDomainFloat64) or not isinstance(other.domain, ndDomainFloat64):
+                raise DomainMismatchError("PrivNDArray multiplication currently requires float64 domains")
+            left = self._materialize_lattice_float64_if_needed()
+            right = other._materialize_lattice_float64_if_needed()
+            if _is_rank3_broadcast_mul_shape(left.pshape, right.pshape):
+                return left._broadcast_mul_rank3_nd(right)
+            return left._mul_float_nd(right)
+        if not isinstance(self.domain, ndDomainFloat64):
+            raise DomainMismatchError("PrivNDArray * scalar currently requires float64 domain")
+        return self._materialize_lattice_float64_if_needed()._mul_const_float_nd(_float_scalar_const(other))
+
+    def __rmul__(self, other: object) -> "PrivNDArray":
+        if isinstance(other, PrivNDArray):
+            return other.__mul__(self)
+        return self.__mul__(other)
+
+    def __add__(self, other: object) -> "PrivNDArray":
+        if not isinstance(self.domain, ndDomainFloat64):
+            raise DomainMismatchError("PrivNDArray + scalar currently requires float64 domain")
+        return self._materialize_lattice_float64_if_needed()._add_const_float_nd(_float_scalar_const(other))
+
+    def __radd__(self, other: object) -> "PrivNDArray":
+        return self.__add__(other)
+
+    def __truediv__(self, other: object) -> "PrivNDArray":
+        if isinstance(other, PrivNDArray):
+            if not isinstance(self.domain, ndDomainFloat64) or not isinstance(other.domain, ndDomainFloat64):
+                raise DomainMismatchError("PrivNDArray division currently requires float64 domains")
+            left = self._materialize_lattice_float64_if_needed()
+            right = other._materialize_lattice_float64_if_needed()
+            if _is_row_keepdims_broadcast_shape(left.pshape, right.pshape):
+                return left._div_by_rows_keepdims_float_nd(right)
+            raise NotImplementedError("PrivNDArray division by another PrivNDArray currently supports [N,D] / [N,1]")
+        scalar = _float_scalar_const(other)
+        if isinstance(self.domain, ndDomainFloat64):
+            return self._materialize_lattice_float64_if_needed()._div_const_float_nd(scalar)
+        if isinstance(self.domain, ndDomainInt64):
+            return self._astype_float64_from_int64()._div_const_float_nd(scalar)
+        raise DomainMismatchError("PrivNDArray / scalar currently requires int64 or float64 domain")
+
+    def exp(self) -> "PrivNDArray":
+        return self._materialize_lattice_float64_if_needed()._exp_float_nd()
+
+    def astype(self, dtype: object) -> "PrivNDArray":
+        dtype_obj = np.dtype(dtype)
+        if dtype_obj == np.dtype("float64"):
+            if isinstance(self.domain, ndDomainFloat64):
+                return self
+            if isinstance(self.domain, ndDomainInt64):
+                return self._astype_float64_from_int64()
+            raise DomainMismatchError("PrivNDArray.astype('float64') requires int64 or float64 domain")
+        if dtype_obj == np.dtype("uint64"):
+            if isinstance(self.domain, ndDomainUInt64):
+                return self
+            if isinstance(self.domain, ndDomainInt64):
+                return self._astype_uint64_from_int64()
+            raise DomainMismatchError("PrivNDArray.astype('uint64') requires int64 or uint64 domain")
+        raise TypeError("PrivNDArray.astype currently supports only float64 and uint64")
+
+    def clip(self, lo: object, hi: object) -> "PrivNDArray":
+        if isinstance(self.domain, ndDomainFloat64):
+            lo_f = _float_scalar_const(lo)
+            hi_f = _float_scalar_const(hi)
+
+            if _clip_lattice_quantize_k_option(self, lo_f, hi_f) is not None:
+                return self._clip_float_lattice_nd(lo_f, hi_f)
+            return self._clip_float_nd(lo_f, hi_f)
+        if isinstance(self.domain, ndDomainUInt64):
+            if isinstance(lo, bool) or isinstance(hi, bool) or not isinstance(lo, int) or not isinstance(hi, int):
+                raise TypeError("PrivNDArray uint64 clip bounds must be int")
+            return self._clip_uint64(lo, hi)
+        raise DomainMismatchError("PrivNDArray.clip currently supports float64 or uint64 domain")
+
+    def _float_quantize_metadata_record_head(self) -> tuple[float, int, int, object, object]:
+        if not isinstance(self.domain, ndDomainFloat64):
+            raise DomainMismatchError("float lattice matmul requires float64 domain")
+        if not isinstance(self.domain.linf, some):
+            raise DomainUnboundedError(
+                "float lattice matmul requires a declared per-cell bound before quantization"
+            )
+        n = _option_payload_int(self.maxRecords)
+        if n is None:
+            raise DomainUnboundedError("float lattice matmul requires maxRecords")
+        match self.pshape:
+            case [record(), shapeFixed(D)]:
+                return (float(self.domain.linf.payload), int(n), int(D), self.domain.l1, self.domain.l2)
+            case [shapeFixed(D), record()]:
+                return (float(self.domain.linf.payload), int(n), int(D), self.domain.l1, self.domain.l2)
+            case _:
+                raise ShapeMismatchError("float lattice matmul requires rank-2 record/fixed shape")
+
+    @staticmethod
+    def _matmul_lattice_quantize_k(
+        left: "PrivNDArray", right: "PrivNDArray", Cx: float, Cy: float, ord: int
+    ) -> int:
+        Bx, nx, Dx, l1x, l2x = left._float_quantize_metadata_record_head()
+        By, ny, Dy, l1y, l2y = right._float_quantize_metadata_record_head()
+        return _matmul_lattice_quantize_k_from_metadata(
+            Bx, nx, Dx, l1x, l2x, By, ny, Dy, l1y, l2y, float(Cx), float(Cy), ord
+        )
+
+    def _norm_clip_int64_by_record_axis(self, C: int, ord: int) -> "PrivNDArray":
+        if ord == 2:
+            clip_method = "_l2_clip_int64"
+        elif ord == 1:
+            clip_method = "_l1_clip_int64"
+        else:
+            raise ValueError("private matmul supports ord=1 or ord=2 only")
+        match self.pshape:
+            case [record(), shapeFixed(_)]:
+                return getattr(self, clip_method)(int(C))
+            case [shapeFixed(_), record()]:
+                return getattr(self.transpose(), clip_method)(int(C)).transpose()
+            case _:
+                raise ShapeMismatchError("int64 lattice matmul requires rank-2 record/fixed shape")
+
+    def _quantize_norm_clip_for_lattice_matmul(
+        self, C: float, k: int, ord: int
+    ) -> tuple["PrivNDArray", int]:
+        if ord == 2:
+            radius_fn = _quantize_l2_clip_radius
+        elif ord == 1:
+            radius_fn = _quantize_l1_clip_radius
+        else:
+            raise ValueError("private matmul supports ord=1 or ord=2 only")
+        match self.pshape:
+            case [record(), shapeFixed(D)]:
+                q, k = self._quantize_float_nd_with_k(int(k))
+                radius = radius_fn(int(k), int(D), float(C))
+                return q._norm_clip_int64_by_record_axis(int(radius), ord), int(k)
+            case [shapeFixed(D), record()]:
+                qt, k = self.transpose()._quantize_float_nd_with_k(int(k))
+                radius = radius_fn(int(k), int(D), float(C))
+                return qt._norm_clip_int64_by_record_axis(int(radius), ord).transpose(), int(k)
+            case _:
+                raise ShapeMismatchError("float lattice matmul requires rank-2 record/fixed shape")
+
+    def _matmul_priv_lattice_float64_direct(self, other: "PrivNDArray") -> Any | None:
+        left_has_provenance, left_provenance = self._lattice_float64_provenance()
+        right_has_provenance, right_provenance = other._lattice_float64_provenance()
+        if (
+            not left_has_provenance
+            or not right_has_provenance
+        ):
+            return None
+
+        left_domain = ndDomainInt64(left_provenance.linf, left_provenance.l1, left_provenance.l2)
+        right_domain = ndDomainInt64(right_provenance.linf, right_provenance.l1, right_provenance.l2)
+        if not _matmul_int64_lattice_agg_params_ok(
+            self.pshape,
+            self.align,
+            left_domain,
+            self.maxRecords,
+            other.pshape,
+            other.align,
+            right_domain,
+            other.maxRecords,
+        ):
+            return None
+
+        left_witness = self._lattice_float64_witness()
+        right_witness = other._lattice_float64_witness()
+        left_scale = self._lattice_float64_scale_k()
+        right_scale = other._lattice_float64_scale_k()
+        return left_witness._matmul_priv_int64_lattice_agg(right_witness)._descale_int64_to_float64(
+            int(left_scale) + int(right_scale)
+        )
+
+    def __matmul__(self, other: object) -> Any:
+        if isinstance(other, PrivNDArray):
+            if isinstance(self.domain, ndDomainInt64) and isinstance(other.domain, ndDomainInt64):
+                if _common_matmul_norm_bounds(self.domain, other.domain) is None:
+                    raise DomainUnboundedError(
+                        "PrivNDArray private matmul requires a common declared L1 or L2 bound"
+                    )
+                return self._matmul_priv_int64_lattice_agg(other)
+            if isinstance(self.domain, ndDomainFloat64) and isinstance(other.domain, ndDomainFloat64):
+                direct = self._matmul_priv_lattice_float64_direct(other)
+                if direct is not None:
+                    return direct
+                common = _common_matmul_norm_bounds(self.domain, other.domain)
+                if common is None:
+                    raise DomainUnboundedError(
+                        "PrivNDArray private matmul requires a common declared L1 or L2 bound"
+                    )
+                ord, Cx_raw, Cy_raw = common
+                Cx = float(Cx_raw)
+                Cy = float(Cy_raw)
+                k = self._matmul_lattice_quantize_k(self, other, Cx, Cy, ord)
+                qx, kx = self._quantize_norm_clip_for_lattice_matmul(Cx, k, ord)
+                qy, ky = other._quantize_norm_clip_for_lattice_matmul(Cy, k, ord)
+                return qx._matmul_priv_int64_lattice_agg(qy)._descale_int64_to_float64(int(kx) + int(ky))
+            raise DomainMismatchError("PrivNDArray @ PrivNDArray requires matching int64 or float64 domains")
+        if not isinstance(self.domain, ndDomainFloat64):
+            raise DomainMismatchError("PrivNDArray @ public matrix currently requires float64 domain")
+        return self._materialize_lattice_float64_if_needed()._matmul_float_nd(_float64_public_matrix(other))
+
+    def __gt__(self, other: object) -> "PrivNDArray":
+        if not isinstance(self.domain, ndDomainFloat64):
+            raise DomainMismatchError("PrivNDArray > scalar currently requires float64 domain")
+        return self._materialize_lattice_float64_if_needed()._gt_const_float_nd(_float_scalar_const(other))

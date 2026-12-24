@@ -1,13 +1,15 @@
-# python generated files
+# Python generated files
 __pycache__/
 *.py[oc]
 build/
 dist/
 wheels/
-*.egg-info
+*.egg-info/
 
-# venv
-.venv
-
-# downloaded example datasets
-data/
+# Local environments and tooling caches
+.venv/
+.claude/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.uv-cache/

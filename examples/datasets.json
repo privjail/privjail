@@ -1,0 +1,12 @@
+{
+  "datasets": {
+    "adult_train": {
+      "kind": "dataframe",
+      "path": "data/adult_train.csv",
+      "schema": "schema/adult.json",
+      "source_id": "example-adult-train",
+      "accountant": "approx",
+      "budget_limit": [100.0, 0.000001]
+    }
+  }
+}

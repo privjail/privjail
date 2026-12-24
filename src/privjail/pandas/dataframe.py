@@ -1,4 +1,4 @@
-# Copyright 2025 TOYOTA MOTOR CORPORATION.
+# Copyright 2026 TOYOTA MOTOR CORPORATION.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -13,803 +13,1629 @@
 # limitations under the License.
 
 from __future__ import annotations
-from typing import TypeVar, Any, Sequence, Mapping, TYPE_CHECKING
-import copy
-import math
 
-import numpy as _np
-import pandas as _pd
+import builtins
+import weakref
+from collections.abc import Sequence as SequenceABC
+from numbers import Integral
+from typing import Any, Sequence
+
 import egrpc
+import numpy as np
+import pandas as pd
 
-from ..util import DPError, ElementType, floating, is_floating, is_integer, is_realnum
-from ..array_base import PrivArrayBase
-from ..alignment import assert_privacy_axis
-from ..prisoner import Prisoner, SensitiveInt, SensitiveFloat
-from ..realexpr import RealExpr
-from ..accountants import Accountant
-from ..numpy import PrivNDArray, SensitiveNDArray, NDArrayDomain
-from .util import ColumnType, ColumnsType
-from .domain import Domain, BoolDomain, RealDomain, sum_sensitivity
-from .series import PrivSeries, SensitiveSeries
+import privjail.runtime as privjail
 
-if TYPE_CHECKING:
-    from .groupby import PrivDataFrameGroupBy, PrivDataFrameGroupByUser
+from ..accountant import (
+    Accountant,
+    assign_accountant,
+    init_accountant,
+    post_rule_inherit_accountant,
+    post_rule_parallel_groupby_accountant,
+)
+from ..numpy.array import PrivNDArray
+from ..numpy.domain import ndDomainFloat64, ndDomainInt64
+from ..runtime import AlignmentMismatchError, DomainMismatchError, DomainUnboundedError, none, some
+from ..scalar import PrivInt
+from ..shape import record, shapeFixed
+from ..unit import row, series_user, user
+from .aggregate import AggBound, PrivAggDataFrame, PrivAggSeries, aggScalarNat, byColumn, byValue, flat
+from .domain import (
+    BoolCategorical,
+    FloatCategorical,
+    IntAny,
+    IntCategorical,
+    IntRange,
+    PublicDomain,
+    StringCategorical,
+    ValueDomain,
+    bool,
+    float64,
+    int64,
+    interval,
+    nullableBool,
+    nullableFloat64,
+    nullableInt64,
+    nullableString,
+    nullableUInt64,
+    non_nullable_domain,
+    public_domain_view,
+    string,
+    uint64,
+)
 
-T = TypeVar("T")
+from .groupby import PrivDataFrameGroupBy
+from .series import PrivSeries
+
+
+def _check_nonnegative_int(name: str, value: int) -> None:
+    if not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a nonnegative int")
+
+
+def _normalize_optional_int(name: str, value: int | none | some[int] | None) -> none | some[int]:
+    if isinstance(value, some):
+        _check_nonnegative_int(name, value.payload)
+        return value
+    if isinstance(value, none):
+        return value
+    if value is None:
+        return none()
+    _check_nonnegative_int(name, value)
+    return some(value)
+
+
+def _transfer_remote_ref(target: object, source: object) -> bool:
+    if not hasattr(target, "__instance_ref") or not hasattr(source, "__instance_ref"):
+        return False
+    cls = type(target)
+    instance_map = getattr(cls, "__instance_map_client", None)
+    old_ref = getattr(target, "__instance_ref")
+    new_ref = getattr(source, "__instance_ref")
+    if instance_map is not None:
+        instance_map[new_ref] = weakref.ref(target)
+        instance_map[old_ref] = weakref.ref(source)
+    setattr(target, "__instance_ref", new_ref)
+    setattr(source, "__instance_ref", old_ref)
+    return True
+
+
+
+# auto-generated from `PrivJail.groupByColumnByNameAnyUnitDataFrameRule` (template `@privjail: def_function`)
+@egrpc.function
+def _groupby_groups_by_name(x1: PrivDataFrame, x2: str) -> list[PrivDataFrame]:
+    def __rule():
+        c = privjail.counter
+        df = x1
+        match df._unit:
+            case row():
+                b = True
+            case user(keyCol, maxFreq):
+                b = False
+        _lb2 = b
+        if _lb2:
+            df = x1
+            name = x2
+            match _colNameToIndex(df._value.columns, name):
+                case some(i):
+                    _lb3 = i
+                case none():
+                    raise IndexError((("column " + str(name)) + " not found"))
+            df = x1
+            i = _lb3
+            match df._unit:
+                case user(keyCol, maxFreq):
+                    raise DomainMismatchError()
+                case row():
+                    match (some(df._domain[i]) if ((0 <= i) and (i < len(df._domain))) else none()):
+                        case some(d):
+                            match d:
+                                case int64(IntCategorical(cd)):
+                                    _t2 = some([_x for _x in cd])
+                                case nullableInt64(IntCategorical(cd)):
+                                    _t2 = some([_x for _x in cd])
+                                case uint64(IntCategorical(cd)):
+                                    _t2 = some([_x for _x in cd])
+                                case nullableUInt64(IntCategorical(cd)):
+                                    _t2 = some([_x for _x in cd])
+                                case bool(BoolCategorical(cd)):
+                                    _t2 = some([_x for _x in cd])
+                                case nullableBool(BoolCategorical(cd)):
+                                    _t2 = some([_x for _x in cd])
+                                case string(StringCategorical(cd)):
+                                    _t2 = some([_x for _x in cd])
+                                case nullableString(StringCategorical(cd)):
+                                    _t2 = some([_x for _x in cd])
+                                case float64(FloatCategorical(cd)):
+                                    _t2 = some([_x for _x in cd])
+                                case nullableFloat64(FloatCategorical(cd)):
+                                    _t2 = some([_x for _x in cd])
+                                case x:
+                                    _t2 = none()
+                        case none():
+                            _t2 = none()
+                    match _t2:
+                        case some(targets):
+                            privjail.counter = (c + len(targets))
+                            return [PrivDataFrame(value=df._value[df._value.iloc[:, i] == t].reset_index(drop=True), domain=df._domain, align=(c + j), bound=df._bound, unit=df._unit, maxRecords=df._maxRecords) for j, t in enumerate(targets)]
+                        case none():
+                            raise DomainMismatchError()
+        else:
+            df = x1
+            match df._unit:
+                case row():
+                    raise DomainMismatchError()
+                case user(keyCol, mf):
+                    match mf:
+                        case none():
+                            raise DomainUnboundedError()
+                        case some(k):
+                            _lb3 = PrivDataFrame(value=df._value, domain=df._domain, align=df._align, bound=(k * df._bound), unit=row(), maxRecords=df._maxRecords)
+            df = _lb3
+            name = x2
+            match _colNameToIndex(df._value.columns, name):
+                case some(i):
+                    _lb4 = i
+                case none():
+                    raise IndexError((("column " + str(name)) + " not found"))
+            df = _lb3
+            i = _lb4
+            match df._unit:
+                case user(keyCol, maxFreq):
+                    raise DomainMismatchError()
+                case row():
+                    match (some(df._domain[i]) if ((0 <= i) and (i < len(df._domain))) else none()):
+                        case some(d):
+                            match d:
+                                case int64(IntCategorical(cd)):
+                                    _t2 = some([_x for _x in cd])
+                                case nullableInt64(IntCategorical(cd)):
+                                    _t2 = some([_x for _x in cd])
+                                case uint64(IntCategorical(cd)):
+                                    _t2 = some([_x for _x in cd])
+                                case nullableUInt64(IntCategorical(cd)):
+                                    _t2 = some([_x for _x in cd])
+                                case bool(BoolCategorical(cd)):
+                                    _t2 = some([_x for _x in cd])
+                                case nullableBool(BoolCategorical(cd)):
+                                    _t2 = some([_x for _x in cd])
+                                case string(StringCategorical(cd)):
+                                    _t2 = some([_x for _x in cd])
+                                case nullableString(StringCategorical(cd)):
+                                    _t2 = some([_x for _x in cd])
+                                case float64(FloatCategorical(cd)):
+                                    _t2 = some([_x for _x in cd])
+                                case nullableFloat64(FloatCategorical(cd)):
+                                    _t2 = some([_x for _x in cd])
+                                case x:
+                                    _t2 = none()
+                        case none():
+                            _t2 = none()
+                    match _t2:
+                        case some(targets):
+                            privjail.counter = (c + len(targets))
+                            return [PrivDataFrame(value=df._value[df._value.iloc[:, i] == t].reset_index(drop=True), domain=df._domain, align=(c + j), bound=df._bound, unit=df._unit, maxRecords=df._maxRecords) for j, t in enumerate(targets)]
+                        case none():
+                            raise DomainMismatchError()
+    return post_rule_parallel_groupby_accountant(__rule(), inputs=(x1, x2), rule="PrivJail.groupByColumnByNameAnyUnitDataFrameRule", kind="function")
+
+# auto-generated from `PrivJail.groupBySizeByNameDataFrameRule` (template `@privjail: def_function`)
+@egrpc.function
+def _groupby_size_by_name(x1: PrivDataFrame, x2: str) -> PrivAggSeries:
+    def __rule():
+        df = x1
+        match df._unit:
+            case row():
+                b = True
+            case user(keyCol, maxFreq):
+                b = False
+        _lb2 = b
+        if _lb2:
+            df = x1
+            name = x2
+            match _colNameToIndex(df._value.columns, name):
+                case some(i):
+                    _lb3 = i
+                case none():
+                    raise IndexError((("column " + str(name)) + " not found"))
+            df = x1
+            i = _lb3
+            match df._unit:
+                case user(keyCol, maxFreq):
+                    raise DomainMismatchError("groupBySizeDataFrameRule requires row-level DataFrame")
+                case row():
+                    match df._maxRecords:
+                        case none():
+                            raise DomainUnboundedError("groupBySizeDataFrameRule requires input.maxRecords to be set")
+                        case some(N):
+                            if (N < (2 ** 63)):
+                                match (some(df._domain[i]) if ((0 <= i) and (i < len(df._domain))) else none()):
+                                    case some(d):
+                                        match d:
+                                            case int64(IntCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case nullableInt64(IntCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case uint64(IntCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case nullableUInt64(IntCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case bool(BoolCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case nullableBool(BoolCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case string(StringCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case nullableString(StringCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case float64(FloatCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case nullableFloat64(FloatCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case x:
+                                                _t2 = none()
+                                    case none():
+                                        _t2 = none()
+                                match _t2:
+                                    case none():
+                                        raise DomainMismatchError("groupBySizeDataFrameRule requires a categorical groupby column")
+                                    case some(targets):
+                                        return PrivAggSeries(value=((observed := df._value.groupby(df._value.iloc[:, i], observed=True, sort=False).size()), observed.reindex(targets, fill_value=0).rename("size"))[-1], layout=flat(), domain=[int64(IntAny())], bound=[AggBound(l0=none(), l1=some(aggScalarNat(df._bound)), linf=none(), l2=none())])
+                            else:
+                                raise ValueError("groupBySizeDataFrameRule requires maxRecords < 2^63 for Int64 fit")
+        else:
+            df = x1
+            match df._unit:
+                case row():
+                    raise DomainMismatchError()
+                case user(keyCol, mf):
+                    match mf:
+                        case none():
+                            raise DomainUnboundedError()
+                        case some(k):
+                            _lb3 = PrivDataFrame(value=df._value, domain=df._domain, align=df._align, bound=(k * df._bound), unit=row(), maxRecords=df._maxRecords)
+            df = _lb3
+            name = x2
+            match _colNameToIndex(df._value.columns, name):
+                case some(i):
+                    _lb4 = i
+                case none():
+                    raise IndexError((("column " + str(name)) + " not found"))
+            df = _lb3
+            i = _lb4
+            match df._unit:
+                case user(keyCol, maxFreq):
+                    raise DomainMismatchError("groupBySizeDataFrameRule requires row-level DataFrame")
+                case row():
+                    match df._maxRecords:
+                        case none():
+                            raise DomainUnboundedError("groupBySizeDataFrameRule requires input.maxRecords to be set")
+                        case some(N):
+                            if (N < (2 ** 63)):
+                                match (some(df._domain[i]) if ((0 <= i) and (i < len(df._domain))) else none()):
+                                    case some(d):
+                                        match d:
+                                            case int64(IntCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case nullableInt64(IntCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case uint64(IntCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case nullableUInt64(IntCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case bool(BoolCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case nullableBool(BoolCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case string(StringCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case nullableString(StringCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case float64(FloatCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case nullableFloat64(FloatCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case x:
+                                                _t2 = none()
+                                    case none():
+                                        _t2 = none()
+                                match _t2:
+                                    case none():
+                                        raise DomainMismatchError("groupBySizeDataFrameRule requires a categorical groupby column")
+                                    case some(targets):
+                                        return PrivAggSeries(value=((observed := df._value.groupby(df._value.iloc[:, i], observed=True, sort=False).size()), observed.reindex(targets, fill_value=0).rename("size"))[-1], layout=flat(), domain=[int64(IntAny())], bound=[AggBound(l0=none(), l1=some(aggScalarNat(df._bound)), linf=none(), l2=none())])
+                            else:
+                                raise ValueError("groupBySizeDataFrameRule requires maxRecords < 2^63 for Int64 fit")
+    return post_rule_inherit_accountant(__rule(), inputs=(x1, x2), rule="PrivJail.groupBySizeByNameDataFrameRule", kind="function")
+
+# auto-generated from `PrivJail.groupBySizeByTwoNamesDataFrameRule` (template `@privjail: def_function`)
+@egrpc.function
+def _groupby_size_by_names2(x1: PrivDataFrame, x2: str, x3: str) -> PrivAggSeries:
+    def __rule():
+        df = x1
+        match df._unit:
+            case row():
+                b = True
+            case user(keyCol, maxFreq):
+                b = False
+        _lb3 = b
+        if _lb3:
+            df = x1
+            name = x2
+            match _colNameToIndex(df._value.columns, name):
+                case some(i):
+                    _lb4 = i
+                case none():
+                    raise IndexError((("column " + str(name)) + " not found"))
+            df = x1
+            name = x3
+            match _colNameToIndex(df._value.columns, name):
+                case some(i):
+                    _lb5 = i
+                case none():
+                    raise IndexError((("column " + str(name)) + " not found"))
+            df = x1
+            i = _lb4
+            j = _lb5
+            match df._unit:
+                case user(keyCol, maxFreq):
+                    raise DomainMismatchError("groupBySizeTwoColumnsDataFrameRule requires row-level DataFrame")
+                case row():
+                    match df._maxRecords:
+                        case none():
+                            raise DomainUnboundedError("groupBySizeTwoColumnsDataFrameRule requires input.maxRecords to be set")
+                        case some(N):
+                            if (N < (2 ** 63)):
+                                match (some(df._domain[i]) if ((0 <= i) and (i < len(df._domain))) else none()):
+                                    case some(d):
+                                        match d:
+                                            case int64(IntCategorical(cd)):
+                                                _t3 = some([_x for _x in cd])
+                                            case nullableInt64(IntCategorical(cd)):
+                                                _t3 = some([_x for _x in cd])
+                                            case uint64(IntCategorical(cd)):
+                                                _t3 = some([_x for _x in cd])
+                                            case nullableUInt64(IntCategorical(cd)):
+                                                _t3 = some([_x for _x in cd])
+                                            case bool(BoolCategorical(cd)):
+                                                _t3 = some([_x for _x in cd])
+                                            case nullableBool(BoolCategorical(cd)):
+                                                _t3 = some([_x for _x in cd])
+                                            case string(StringCategorical(cd)):
+                                                _t3 = some([_x for _x in cd])
+                                            case nullableString(StringCategorical(cd)):
+                                                _t3 = some([_x for _x in cd])
+                                            case float64(FloatCategorical(cd)):
+                                                _t3 = some([_x for _x in cd])
+                                            case nullableFloat64(FloatCategorical(cd)):
+                                                _t3 = some([_x for _x in cd])
+                                            case x:
+                                                _t3 = none()
+                                    case none():
+                                        _t3 = none()
+                                match (some(df._domain[j]) if ((0 <= j) and (j < len(df._domain))) else none()):
+                                    case some(d):
+                                        match d:
+                                            case int64(IntCategorical(cd)):
+                                                _t4 = some([_x for _x in cd])
+                                            case nullableInt64(IntCategorical(cd)):
+                                                _t4 = some([_x for _x in cd])
+                                            case uint64(IntCategorical(cd)):
+                                                _t4 = some([_x for _x in cd])
+                                            case nullableUInt64(IntCategorical(cd)):
+                                                _t4 = some([_x for _x in cd])
+                                            case bool(BoolCategorical(cd)):
+                                                _t4 = some([_x for _x in cd])
+                                            case nullableBool(BoolCategorical(cd)):
+                                                _t4 = some([_x for _x in cd])
+                                            case string(StringCategorical(cd)):
+                                                _t4 = some([_x for _x in cd])
+                                            case nullableString(StringCategorical(cd)):
+                                                _t4 = some([_x for _x in cd])
+                                            case float64(FloatCategorical(cd)):
+                                                _t4 = some([_x for _x in cd])
+                                            case nullableFloat64(FloatCategorical(cd)):
+                                                _t4 = some([_x for _x in cd])
+                                            case x:
+                                                _t4 = none()
+                                    case none():
+                                        _t4 = none()
+                                match (_t3, _t4):
+                                    case (some(targets1), some(targets2)):
+                                        return PrivAggSeries(value=((observed := df._value.groupby([df._value.iloc[:, i], df._value.iloc[:, j]], observed=True, sort=False).size()), ((name1 := (df._value.columns[i] if ((0 <= i) and (i < len(df._value.columns))) else "")), ((name2 := (df._value.columns[j] if ((0 <= j) and (j < len(df._value.columns))) else "")), ((targetIndex := pd.MultiIndex.from_product([targets1, targets2], names=[name1, name2])), observed.reindex(targetIndex, fill_value=0).rename("size"))[-1])[-1])[-1])[-1], layout=flat(), domain=[int64(IntRange(interval(0, N)))], bound=[AggBound(l0=none(), l1=some(aggScalarNat(df._bound)), linf=none(), l2=none())])
+                                    case (x, x_2):
+                                        raise DomainMismatchError("groupBySizeTwoColumnsDataFrameRule requires two categorical groupby columns")
+                            else:
+                                raise ValueError("groupBySizeTwoColumnsDataFrameRule requires maxRecords < 2^63 for Int64 fit")
+        else:
+            df = x1
+            match df._unit:
+                case row():
+                    raise DomainMismatchError()
+                case user(keyCol, mf):
+                    match mf:
+                        case none():
+                            raise DomainUnboundedError()
+                        case some(k):
+                            _lb4 = PrivDataFrame(value=df._value, domain=df._domain, align=df._align, bound=(k * df._bound), unit=row(), maxRecords=df._maxRecords)
+            df = _lb4
+            name = x2
+            match _colNameToIndex(df._value.columns, name):
+                case some(i):
+                    _lb5 = i
+                case none():
+                    raise IndexError((("column " + str(name)) + " not found"))
+            df = _lb4
+            name = x3
+            match _colNameToIndex(df._value.columns, name):
+                case some(i):
+                    _lb6 = i
+                case none():
+                    raise IndexError((("column " + str(name)) + " not found"))
+            df = _lb4
+            i = _lb5
+            j = _lb6
+            match df._unit:
+                case user(keyCol, maxFreq):
+                    raise DomainMismatchError("groupBySizeTwoColumnsDataFrameRule requires row-level DataFrame")
+                case row():
+                    match df._maxRecords:
+                        case none():
+                            raise DomainUnboundedError("groupBySizeTwoColumnsDataFrameRule requires input.maxRecords to be set")
+                        case some(N):
+                            if (N < (2 ** 63)):
+                                match (some(df._domain[i]) if ((0 <= i) and (i < len(df._domain))) else none()):
+                                    case some(d):
+                                        match d:
+                                            case int64(IntCategorical(cd)):
+                                                _t3 = some([_x for _x in cd])
+                                            case nullableInt64(IntCategorical(cd)):
+                                                _t3 = some([_x for _x in cd])
+                                            case uint64(IntCategorical(cd)):
+                                                _t3 = some([_x for _x in cd])
+                                            case nullableUInt64(IntCategorical(cd)):
+                                                _t3 = some([_x for _x in cd])
+                                            case bool(BoolCategorical(cd)):
+                                                _t3 = some([_x for _x in cd])
+                                            case nullableBool(BoolCategorical(cd)):
+                                                _t3 = some([_x for _x in cd])
+                                            case string(StringCategorical(cd)):
+                                                _t3 = some([_x for _x in cd])
+                                            case nullableString(StringCategorical(cd)):
+                                                _t3 = some([_x for _x in cd])
+                                            case float64(FloatCategorical(cd)):
+                                                _t3 = some([_x for _x in cd])
+                                            case nullableFloat64(FloatCategorical(cd)):
+                                                _t3 = some([_x for _x in cd])
+                                            case x:
+                                                _t3 = none()
+                                    case none():
+                                        _t3 = none()
+                                match (some(df._domain[j]) if ((0 <= j) and (j < len(df._domain))) else none()):
+                                    case some(d):
+                                        match d:
+                                            case int64(IntCategorical(cd)):
+                                                _t4 = some([_x for _x in cd])
+                                            case nullableInt64(IntCategorical(cd)):
+                                                _t4 = some([_x for _x in cd])
+                                            case uint64(IntCategorical(cd)):
+                                                _t4 = some([_x for _x in cd])
+                                            case nullableUInt64(IntCategorical(cd)):
+                                                _t4 = some([_x for _x in cd])
+                                            case bool(BoolCategorical(cd)):
+                                                _t4 = some([_x for _x in cd])
+                                            case nullableBool(BoolCategorical(cd)):
+                                                _t4 = some([_x for _x in cd])
+                                            case string(StringCategorical(cd)):
+                                                _t4 = some([_x for _x in cd])
+                                            case nullableString(StringCategorical(cd)):
+                                                _t4 = some([_x for _x in cd])
+                                            case float64(FloatCategorical(cd)):
+                                                _t4 = some([_x for _x in cd])
+                                            case nullableFloat64(FloatCategorical(cd)):
+                                                _t4 = some([_x for _x in cd])
+                                            case x:
+                                                _t4 = none()
+                                    case none():
+                                        _t4 = none()
+                                match (_t3, _t4):
+                                    case (some(targets1), some(targets2)):
+                                        return PrivAggSeries(value=((observed := df._value.groupby([df._value.iloc[:, i], df._value.iloc[:, j]], observed=True, sort=False).size()), ((name1 := (df._value.columns[i] if ((0 <= i) and (i < len(df._value.columns))) else "")), ((name2 := (df._value.columns[j] if ((0 <= j) and (j < len(df._value.columns))) else "")), ((targetIndex := pd.MultiIndex.from_product([targets1, targets2], names=[name1, name2])), observed.reindex(targetIndex, fill_value=0).rename("size"))[-1])[-1])[-1])[-1], layout=flat(), domain=[int64(IntRange(interval(0, N)))], bound=[AggBound(l0=none(), l1=some(aggScalarNat(df._bound)), linf=none(), l2=none())])
+                                    case (x, x_2):
+                                        raise DomainMismatchError("groupBySizeTwoColumnsDataFrameRule requires two categorical groupby columns")
+                            else:
+                                raise ValueError("groupBySizeTwoColumnsDataFrameRule requires maxRecords < 2^63 for Int64 fit")
+    return post_rule_inherit_accountant(__rule(), inputs=(x1, x2, x3), rule="PrivJail.groupBySizeByTwoNamesDataFrameRule", kind="function")
+
+# auto-generated from `PrivJail.groupBySumByNameDataFrameRule` (template `@privjail: def_function`)
+@egrpc.function
+def _groupby_sum_by_name(x1: PrivDataFrame, x2: str) -> PrivAggDataFrame:
+    def __rule():
+        df = x1
+        match df._unit:
+            case row():
+                b = True
+            case user(keyCol, maxFreq):
+                b = False
+        _lb2 = b
+        if _lb2:
+            df = x1
+            name = x2
+            match _colNameToIndex(df._value.columns, name):
+                case some(i):
+                    _lb3 = i
+                case none():
+                    raise IndexError((("column " + str(name)) + " not found"))
+            df = x1
+            keyCol = _lb3
+            match df._unit:
+                case user(keyCol_2, maxFreq):
+                    raise DomainMismatchError("groupBySumDataFrameRule requires row-level DataFrame")
+                case row():
+                    match df._maxRecords:
+                        case none():
+                            raise DomainUnboundedError("groupBySumDataFrameRule requires input.maxRecords to be set")
+                        case some(N):
+                            if (len(df._value.columns) == len(df._domain)):
+                                match (some(df._domain[keyCol]) if ((0 <= keyCol) and (keyCol < len(df._domain))) else none()):
+                                    case some(d):
+                                        match d:
+                                            case int64(IntCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case nullableInt64(IntCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case uint64(IntCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case nullableUInt64(IntCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case bool(BoolCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case nullableBool(BoolCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case string(StringCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case nullableString(StringCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case float64(FloatCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case nullableFloat64(FloatCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case x:
+                                                _t2 = none()
+                                    case none():
+                                        _t2 = none()
+                                match _t2:
+                                    case none():
+                                        raise DomainMismatchError("groupBySumDataFrameRule requires a categorical groupby column")
+                                    case some(targets):
+                                        match _perColumnMaxAbs_q(keyCol, df._domain):
+                                            case none():
+                                                raise DomainMismatchError("groupBySumDataFrameRule requires bounded int64 non-key columns")
+                                            case some(maxAbsList):
+                                                if all((((N * C) <= abs(9223372036854775807)) for C in maxAbsList)):
+                                                    return PrivAggDataFrame(value=((observed := df._value.iloc[:, np.arange(df._value.shape[1]) != keyCol].groupby(df._value.iloc[:, keyCol], observed=True, sort=False).sum()), observed.reindex(targets, fill_value=0).astype('int64'))[-1], layout=byColumn(), domain=[int64(IntRange(interval((-(N * C)), (N * C)))) for C in maxAbsList], bound=[AggBound(l0=none(), l1=some(aggScalarNat((df._bound * C))), linf=none(), l2=none()) for C in maxAbsList])
+                                                else:
+                                                    raise ValueError("groupBySumDataFrameRule requires N * maxAbs(col) to fit Int64")
+                            else:
+                                raise DomainMismatchError("groupBySumDataFrameRule requires schema/columns length agreement")
+        else:
+            df = x1
+            match df._unit:
+                case row():
+                    raise DomainMismatchError()
+                case user(keyCol, mf):
+                    match mf:
+                        case none():
+                            raise DomainUnboundedError()
+                        case some(k):
+                            _lb3 = PrivDataFrame(value=df._value, domain=df._domain, align=df._align, bound=(k * df._bound), unit=row(), maxRecords=df._maxRecords)
+            df = _lb3
+            name = x2
+            match _colNameToIndex(df._value.columns, name):
+                case some(i):
+                    _lb4 = i
+                case none():
+                    raise IndexError((("column " + str(name)) + " not found"))
+            df = _lb3
+            keyCol = _lb4
+            match df._unit:
+                case user(keyCol_2, maxFreq):
+                    raise DomainMismatchError("groupBySumDataFrameRule requires row-level DataFrame")
+                case row():
+                    match df._maxRecords:
+                        case none():
+                            raise DomainUnboundedError("groupBySumDataFrameRule requires input.maxRecords to be set")
+                        case some(N):
+                            if (len(df._value.columns) == len(df._domain)):
+                                match (some(df._domain[keyCol]) if ((0 <= keyCol) and (keyCol < len(df._domain))) else none()):
+                                    case some(d):
+                                        match d:
+                                            case int64(IntCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case nullableInt64(IntCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case uint64(IntCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case nullableUInt64(IntCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case bool(BoolCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case nullableBool(BoolCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case string(StringCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case nullableString(StringCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case float64(FloatCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case nullableFloat64(FloatCategorical(cd)):
+                                                _t2 = some([_x for _x in cd])
+                                            case x:
+                                                _t2 = none()
+                                    case none():
+                                        _t2 = none()
+                                match _t2:
+                                    case none():
+                                        raise DomainMismatchError("groupBySumDataFrameRule requires a categorical groupby column")
+                                    case some(targets):
+                                        match _perColumnMaxAbs_q(keyCol, df._domain):
+                                            case none():
+                                                raise DomainMismatchError("groupBySumDataFrameRule requires bounded int64 non-key columns")
+                                            case some(maxAbsList):
+                                                if all((((N * C) <= abs(9223372036854775807)) for C in maxAbsList)):
+                                                    return PrivAggDataFrame(value=((observed := df._value.iloc[:, np.arange(df._value.shape[1]) != keyCol].groupby(df._value.iloc[:, keyCol], observed=True, sort=False).sum()), observed.reindex(targets, fill_value=0).astype('int64'))[-1], layout=byColumn(), domain=[int64(IntRange(interval((-(N * C)), (N * C)))) for C in maxAbsList], bound=[AggBound(l0=none(), l1=some(aggScalarNat((df._bound * C))), linf=none(), l2=none()) for C in maxAbsList])
+                                                else:
+                                                    raise ValueError("groupBySumDataFrameRule requires N * maxAbs(col) to fit Int64")
+                            else:
+                                raise DomainMismatchError("groupBySumDataFrameRule requires schema/columns length agreement")
+    return post_rule_inherit_accountant(__rule(), inputs=(x1, x2), rule="PrivJail.groupBySumByNameDataFrameRule", kind="function")
+
 
 @egrpc.remoteclass
-class PrivDataFrame(PrivArrayBase[_pd.DataFrame]):
-    """Private DataFrame.
+class PrivDataFrame:
+    # Verified methods generated from Lean are inserted here by
+    # privjail-lean/extract_privjail_python.lean.
 
-    Each row in this dataframe object should have a one-to-one relationship with an individual (event-/row-/item-level DP).
-    Therefore, the number of rows is treated as a sensitive value.
-    """
-    _domains       : Mapping[str, Domain]
-    _user_key      : str | None
-    _user_max_freq : RealExpr
-
-    def __init__(self,
-                 data           : Any,
-                 domains        : Mapping[str, Domain],
-                 distance       : RealExpr,
-                 user_key       : str | None                   = None,
-                 user_max_freq  : RealExpr                     = RealExpr.INF,
-                 index          : Any                          = None,
-                 columns        : Any                          = None,
-                 dtype          : Any                          = None,
-                 copy           : bool                         = False,
-                 *,
-                 parents        : Sequence[PrivArrayBase[Any]] = [],
-                 accountant     : Accountant[Any] | None       = None,
-                 keep_alignment : bool                         = False,
-                 ):
-        self._domains = domains
-        self._user_key = user_key
-        self._user_max_freq = user_max_freq
-        df = _pd.DataFrame(data, index, columns, dtype, copy)
-        assert user_key is None or user_key in df.columns
-        super().__init__(value          = df,
-                         distance       = distance,
-                         privacy_axis   = 0,
-                         parents        = parents,
-                         accountant     = accountant,
-                         keep_alignment = keep_alignment)
-
-    def _is_eldp(self) -> bool:
-        return self._user_key is None
-
-    def _is_uldp(self) -> bool:
-        return self._user_key is not None
-
-    def _assert_not_uldp(self) -> None:
-        if self._is_uldp():
-            raise DPError("This operation is not permitted for user DataFrame.")
-
-    def _assert_user_key_not_in(self, columns: Sequence[str]) -> None:
-        if self._user_key is not None and self._user_key in columns:
-            raise DPError("This operation is not permitted for the user key of user DataFrame.")
-
-    def _eldp_distance(self) -> RealExpr:
-        if self._is_eldp():
-            return self._distance
-        else:
-            return self._distance * self._user_max_freq
-
-    def _get_dummy_df(self, n_rows: int = 3) -> _pd.DataFrame:
-        index = list(range(n_rows)) + ['...']
-        columns = self.columns
-        dummy_data = [['***' for _ in columns] for _ in range(n_rows)] + [['...' for _ in columns]]
-        return _pd.DataFrame(dummy_data, index=index, columns=columns)
-
-    def __str__(self) -> str:
-        with _pd.option_context('display.show_dimensions', False):
-            return self._get_dummy_df().__str__()
-
-    def __repr__(self) -> str:
-        with _pd.option_context('display.show_dimensions', False):
-            return self._get_dummy_df().__repr__()
-
-    def _repr_html_(self) -> Any:
-        with _pd.option_context('display.show_dimensions', False):
-            return self._get_dummy_df()._repr_html_() # type: ignore
-
-    def __len__(self) -> int:
-        # We cannot return Prisoner() here because len() must be an integer value
-        raise DPError("len(df) is not supported. Use df.shape[0] instead.")
-
-    @egrpc.multimethod
-    def __getitem__(self, key: ColumnType) -> PrivSeries[ElementType]:
-        # TODO: consider duplicated column names
-        value_type = self.domains[key].type()
-        user_key_included = self._user_key == key
-        # TODO: how to pass `value_type` from server to client via egrpc?
-        return PrivSeries[value_type](data           = self._value.__getitem__(key), # type: ignore[valid-type]
-                                      domain         = self.domains[key],
-                                      distance       = self._distance if user_key_included else self._eldp_distance(),
-                                      is_user_key    = user_key_included,
-                                      user_max_freq  = self._user_max_freq if user_key_included else RealExpr.INF,
-                                      parents        = [self],
-                                      keep_alignment = True)
-
-    @__getitem__.register
-    def _(self, key: ColumnsType) -> PrivDataFrame:
-        new_domains = {c: self.domains[c] for c in key}
-        user_key_included = self._user_key in key
-        return PrivDataFrame(data           = self._value.__getitem__(key),
-                             domains        = new_domains,
-                             distance       = self._distance if user_key_included else self._eldp_distance(),
-                             user_key       = self._user_key if user_key_included else None,
-                             user_max_freq  = self._user_max_freq if user_key_included else RealExpr.INF,
-                             parents        = [self],
-                             keep_alignment = True)
-
-    @__getitem__.register
-    def _(self, key: PrivSeries[bool]) -> PrivDataFrame:
-        assert_privacy_axis(self, key)
-        return PrivDataFrame(data           = self._value.__getitem__(key._value),
-                             domains        = self.domains,
-                             distance       = self._distance,
-                             user_key       = self._user_key,
-                             user_max_freq  = self._user_max_freq,
-                             parents        = [self, key],
-                             keep_alignment = False)
-
-    @egrpc.multimethod
-    def __setitem__(self, key: ColumnType, value: ElementType) -> None:
-        self._assert_user_key_not_in([key])
-        # TODO: consider domain transform
-        self._value[key] = value
-
-    @__setitem__.register
-    def _(self, key: ColumnType, value: PrivSeries[Any]) -> None:
-        self._domains = dict(self.domains) | {key: value.domain}
-
-        if value._is_uldp():
-            # Even if the original df has a user key, overwrite the key with the new one
-            self._user_key = key
-            self._user_max_freq = value._user_max_freq
-        elif self._user_key == key:
-            # This df is no longer a user df
-            self._user_key = None
-            self._user_max_freq = RealExpr.INF
-
-        self._value[key] = value._value
-        # TODO: add `value` to parents?
-
-    @__setitem__.register
-    def _(self, key: ColumnType, value: PrivNDArray) -> None:
-        assert_privacy_axis(self, value)
-
-        if value.ndim != 1:
-            raise ValueError("Only 1D arrays can be assigned as a column.")
-
-        bound = value.domain.norm_bound
-        if bound is None:
-            new_domain = RealDomain(dtype="float64", range=(None, None))
-        else:
-            new_domain = RealDomain(dtype="float64", range=(-bound, bound))
-
-        self._domains = dict(self.domains) | {key: new_domain}
-
-        if self._user_key == key:
-            # This df is no longer a user df
-            self._user_key = None
-            self._user_max_freq = RealExpr.INF
-
-        self._value[key] = value._value
-
-    @__setitem__.register
-    def _(self, key: ColumnsType, value: ElementType) -> None:
-        # TODO: consider domain transform
-        self._assert_user_key_not_in(key)
-        self._value[key] = value
-
-    @__setitem__.register
-    def _(self, key: ColumnsType, value: PrivDataFrame) -> None:
-        # TODO: consider domain transform
-        self._assert_user_key_not_in(key)
-        value._assert_not_uldp()
-        self._value[key] = value._value
-
-    @__setitem__.register
-    def _(self, key: PrivSeries[bool], value: ElementType) -> None:
-        # TODO: consider domain transform
-        assert_privacy_axis(self, key)
-        self._assert_not_uldp()
-        self._value[key._value] = value
-
-    @__setitem__.register
-    def _(self, key: PrivSeries[bool], value: Sequence[ElementType]) -> None:
-        # TODO: consider domain transform
-        assert_privacy_axis(self, key)
-        self._assert_not_uldp()
-        self._value[key._value] = value
-
-    @__setitem__.register
-    def _(self, key: PrivSeries[bool], value: PrivDataFrame) -> None:
-        # TODO: consider domain transform
-        assert_privacy_axis(self, key)
-        self._assert_not_uldp()
-        value._assert_not_uldp()
-        self._value[key._value] = value._value
-
-    @egrpc.multimethod
-    def __eq__(self, other: PrivDataFrame) -> PrivDataFrame:
-        assert_privacy_axis(self, other)
-        self._assert_not_uldp()
-        other._assert_not_uldp()
-        return PrivDataFrame(data           = self._value == other._value,
-                             domains        = {c: BoolDomain() for c in self.domains},
-                             distance       = self._distance,
-                             parents        = [self, other],
-                             keep_alignment = True)
-
-    @__eq__.register
-    def _(self, other: ElementType) -> PrivDataFrame:
-        self._assert_not_uldp()
-        return PrivDataFrame(data           = self._value == other,
-                             domains        = {c: BoolDomain() for c in self.domains},
-                             distance       = self._distance,
-                             parents        = [self],
-                             keep_alignment = True)
-
-    @egrpc.multimethod
-    def __ne__(self, other: PrivDataFrame) -> PrivDataFrame:
-        assert_privacy_axis(self, other)
-        self._assert_not_uldp()
-        other._assert_not_uldp()
-        return PrivDataFrame(data           = self._value != other._value,
-                             domains        = {c: BoolDomain() for c in self.domains},
-                             distance       = self._distance,
-                             parents        = [self, other],
-                             keep_alignment = True)
-
-    @__ne__.register
-    def _(self, other: ElementType) -> PrivDataFrame:
-        self._assert_not_uldp()
-        return PrivDataFrame(data           = self._value != other,
-                             domains        = {c: BoolDomain() for c in self.domains},
-                             distance       = self._distance,
-                             parents        = [self],
-                             keep_alignment = True)
-
-    @egrpc.multimethod
-    def __lt__(self, other: PrivDataFrame) -> PrivDataFrame: # type: ignore
-        assert_privacy_axis(self, other)
-        self._assert_not_uldp()
-        other._assert_not_uldp()
-        return PrivDataFrame(data           = self._value < other._value,
-                             domains        = {c: BoolDomain() for c in self.domains},
-                             distance       = self._distance,
-                             parents        = [self, other],
-                             keep_alignment = True)
-
-    @__lt__.register
-    def _(self, other: ElementType) -> PrivDataFrame:
-        self._assert_not_uldp()
-        return PrivDataFrame(data           = self._value < other,
-                             domains        = {c: BoolDomain() for c in self.domains},
-                             distance       = self._distance,
-                             parents        = [self],
-                             keep_alignment = True)
-
-    @egrpc.multimethod
-    def __le__(self, other: PrivDataFrame) -> PrivDataFrame: # type: ignore
-        assert_privacy_axis(self, other)
-        self._assert_not_uldp()
-        other._assert_not_uldp()
-        return PrivDataFrame(data           = self._value <= other._value,
-                             domains        = {c: BoolDomain() for c in self.domains},
-                             distance       = self._distance,
-                             parents        = [self, other],
-                             keep_alignment = True)
-
-    @__le__.register
-    def _(self, other: ElementType) -> PrivDataFrame:
-        self._assert_not_uldp()
-        return PrivDataFrame(data           = self._value <= other,
-                             domains        = {c: BoolDomain() for c in self.domains},
-                             distance       = self._distance,
-                             parents        = [self],
-                             keep_alignment = True)
-
-    @egrpc.multimethod
-    def __gt__(self, other: PrivDataFrame) -> PrivDataFrame: # type: ignore
-        assert_privacy_axis(self, other)
-        self._assert_not_uldp()
-        other._assert_not_uldp()
-        return PrivDataFrame(data           = self._value > other._value,
-                             domains        = {c: BoolDomain() for c in self.domains},
-                             distance       = self._distance,
-                             parents        = [self, other],
-                             keep_alignment = True)
-
-    @__gt__.register
-    def _(self, other: ElementType) -> PrivDataFrame:
-        self._assert_not_uldp()
-        return PrivDataFrame(data           = self._value > other,
-                             domains        = {c: BoolDomain() for c in self.domains},
-                             distance       = self._distance,
-                             parents        = [self],
-                             keep_alignment = True)
-
-    @egrpc.multimethod
-    def __ge__(self, other: PrivDataFrame) -> PrivDataFrame: # type: ignore
-        assert_privacy_axis(self, other)
-        self._assert_not_uldp()
-        other._assert_not_uldp()
-        return PrivDataFrame(data           = self._value >= other._value,
-                             domains        = {c: BoolDomain() for c in self.domains},
-                             distance       = self._distance,
-                             parents        = [self, other],
-                             keep_alignment = True)
-
-    @__ge__.register
-    def _(self, other: ElementType) -> PrivDataFrame:
-        self._assert_not_uldp()
-        return PrivDataFrame(data           = self._value >= other,
-                             domains        = {c: BoolDomain() for c in self.domains},
-                             distance       = self._distance,
-                             parents        = [self],
-                             keep_alignment = True)
-
+    # auto-generated from `PrivJail.dataFrameColumnsRule` (template `@privjail: def_property`)
     @egrpc.property
-    def shape(self) -> tuple[SensitiveInt, int]:
-        nrows = SensitiveInt(value=self._value.shape[0], distance=self._eldp_distance(), parents=[self])
-        ncols = self._value.shape[1]
-        return (nrows, ncols)
+    def columns(self) -> list[str]:
+        return list(self._value.columns)
 
+    # auto-generated from `PrivJail.dataFrameDomainRule` (template `@privjail: def_property`)
     @egrpc.property
-    def size(self) -> SensitiveInt:
-        return SensitiveInt(value=self._value.size, distance=self._eldp_distance() * len(self._value.columns), parents=[self])
+    def domain(self) -> list[ValueDomain]:
+        return self._domain
 
-    # TODO: define privjail's own Index[T] type
+    # auto-generated from `PrivJail.dataFrameUnitRule` (template `@privjail: def_property`)
     @egrpc.property
-    def columns(self) -> _pd.Index:
-        return self._value.columns
+    def unit(self) -> row | user:
+        return self._unit
 
-    # FIXME
-    @property
-    def dtypes(self) -> _pd.Series[Any]:
-        return self._value.dtypes
-
+    # auto-generated from `PrivJail.dataFrameAlignRule` (template `@privjail: def_property`)
     @egrpc.property
-    def domains(self) -> Mapping[ColumnType, Domain]:
-        return self._domains
+    def align(self) -> int:
+        return self._align
 
+    # auto-generated from `PrivJail.dataFrameBoundRule` (template `@privjail: def_property`)
     @egrpc.property
-    def user_key(self) -> ColumnType | None:
-        return self._user_key
+    def bound(self) -> int:
+        return self._bound
 
+    # auto-generated from `PrivJail.dataFrameMaxRecordsRule` (template `@privjail: def_property`)
     @egrpc.property
-    def user_max_freq(self) -> int | None:
-        return int(self._user_max_freq.max()) if not self._user_max_freq.is_inf() else None
+    def maxRecords(self) -> some[int] | none:
+        return self._maxRecords
 
+    # auto-generated from `PrivJail.shapeDataFrameRule` (template `@privjail: def_property`)
+    @egrpc.property
+    def shape(self) -> tuple[PrivInt, int]:
+        def __rule():
+            df = self
+            match df._unit:
+                case row():
+                    b = True
+                case user(keyCol, maxFreq):
+                    b = False
+            _lb1 = b
+            if _lb1:
+                df = self
+                match df._unit:
+                    case user(keyCol, maxFreq):
+                        raise DomainMismatchError()
+                    case row():
+                        return (PrivInt(value=df._value.shape[0], bound=df._bound), len(df._domain))
+            else:
+                df = self
+                match df._unit:
+                    case row():
+                        raise DomainMismatchError()
+                    case user(keyCol, mf):
+                        match mf:
+                            case none():
+                                raise DomainUnboundedError()
+                            case some(k):
+                                return (PrivInt(value=df._value.shape[0], bound=(k * df._bound)), len(df._domain))
+        return post_rule_inherit_accountant(__rule(), inputs=(self,), rule="PrivJail.shapeDataFrameRule", kind="property")
+
+    # auto-generated from `PrivJail.isRowDataFrameRule` (template `@privjail: def_method`)
     @egrpc.method
-    def to_numpy(self, copy: bool | None = None) -> PrivNDArray:
-        self._assert_not_uldp()
+    def is_row(self) -> __import__("builtins").bool:
+        df = self
+        match df._unit:
+            case row():
+                b = True
+            case user(keyCol, maxFreq):
+                b = False
+        return b
 
-        if copy is None or not copy:
-            raise NotImplementedError("`copy` must be True in privjail to_numpy().")
-
-        if not all(isinstance(domain, RealDomain) for domain in self.domains.values()):
-            raise DPError("All columns must have RealDomain to be converted to NDArray.")
-
-        array = self._value.to_numpy(dtype=float, copy=copy)
-
-        l1_norm_max = 0.0
-        for domain in self.domains.values():
-            assert isinstance(domain, RealDomain)
-            lower, upper = domain.range
-            lower_abs = _np.abs(lower) if lower is not None else math.inf
-            upper_abs = _np.abs(upper) if upper is not None else math.inf
-            l1_norm_max += max(lower_abs, upper_abs)
-
-        new_domain = NDArrayDomain(norm_type="l1", norm_bound=l1_norm_max if l1_norm_max != math.inf else None)
-        return PrivNDArray(value          = array,
-                           distance       = self._distance,
-                           privacy_axis   = 0,
-                           domain         = new_domain,
-                           parents        = [self],
-                           keep_alignment = True)
-
-    @property
-    def values(self) -> PrivNDArray:
-        return self.to_numpy(copy=True)
-
-    # TODO: add test
+    # auto-generated from `PrivJail.columnByIndexDataFrameRule` (template `@privjail: def_method`)
     @egrpc.method
-    def head(self, n: int = 5) -> PrivDataFrame:
-        self._assert_not_uldp()
-        return PrivDataFrame(data           = self._value.head(n),
-                             domains        = self.domains,
-                             distance       = self._distance * 2,
-                             parents        = [self],
-                             keep_alignment = False)
+    def _col(self, x1: int) -> PrivSeries:
+        def __rule():
+            v = self
+            i = x1
+            match v._unit:
+                case row():
+                    match (some(v._domain[i]) if ((0 <= i) and (i < len(v._domain))) else none()):
+                        case none():
+                            raise IndexError((((("column " + str(i)) + " out of bounds (width ") + str(len(v._domain))) + ")"))
+                        case some(d):
+                            match d:
+                                case int64(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=int64(s), align=v._align, bound=some(v._bound), unit=row(), maxRecords=v._maxRecords)
+                                case nullableInt64(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=nullableInt64(s), align=v._align, bound=some(v._bound), unit=row(), maxRecords=v._maxRecords)
+                                case uint64(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=uint64(s), align=v._align, bound=some(v._bound), unit=row(), maxRecords=v._maxRecords)
+                                case nullableUInt64(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=nullableUInt64(s), align=v._align, bound=some(v._bound), unit=row(), maxRecords=v._maxRecords)
+                                case bool(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=bool(s), align=v._align, bound=some(v._bound), unit=row(), maxRecords=v._maxRecords)
+                                case nullableBool(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=nullableBool(s), align=v._align, bound=some(v._bound), unit=row(), maxRecords=v._maxRecords)
+                                case string(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=string(s), align=v._align, bound=some(v._bound), unit=row(), maxRecords=v._maxRecords)
+                                case nullableString(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=nullableString(s), align=v._align, bound=some(v._bound), unit=row(), maxRecords=v._maxRecords)
+                                case float64(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=float64(s), align=v._align, bound=some(v._bound), unit=row(), maxRecords=v._maxRecords)
+                                case nullableFloat64(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=nullableFloat64(s), align=v._align, bound=some(v._bound), unit=row(), maxRecords=v._maxRecords)
+                case user(keyCol, maxFreq):
+                    raise DomainMismatchError("columnByIndexDataFrameRule requires row-level DataFrame; use userToRowDataFrameRule first")
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.columnByIndexDataFrameRule", kind="method")
 
-    # TODO: add test
+    # auto-generated from `PrivJail.columnByIndexUserDataFrameRule` (template `@privjail: def_method`)
     @egrpc.method
-    def tail(self, n: int = 5) -> PrivDataFrame:
-        self._assert_not_uldp()
-        return PrivDataFrame(data           = self._value.tail(n),
-                             domains        = self.domains,
-                             distance       = self._distance * 2,
-                             parents        = [self],
-                             keep_alignment = False)
+    def _user_col(self, x1: int) -> PrivSeries:
+        def __rule():
+            v = self
+            i = x1
+            match v._unit:
+                case user(key, maxFreq):
+                    outUnit = _userColSeriesUnit(key, maxFreq, i)
+                    outBound = _userColSeriesBound(key, maxFreq, v._bound, i)
+                    match (some(v._domain[i]) if ((0 <= i) and (i < len(v._domain))) else none()):
+                        case none():
+                            raise IndexError((((("column " + str(i)) + " out of bounds (width ") + str(len(v._domain))) + ")"))
+                        case some(d):
+                            match d:
+                                case int64(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=int64(s), align=v._align, bound=outBound, unit=outUnit, maxRecords=v._maxRecords)
+                                case nullableInt64(s):
+                                    raise DomainMismatchError()
+                                case uint64(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=uint64(s), align=v._align, bound=outBound, unit=outUnit, maxRecords=v._maxRecords)
+                                case nullableUInt64(s):
+                                    raise DomainMismatchError()
+                                case bool(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=bool(s), align=v._align, bound=outBound, unit=outUnit, maxRecords=v._maxRecords)
+                                case nullableBool(s):
+                                    raise DomainMismatchError()
+                                case string(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=string(s), align=v._align, bound=outBound, unit=outUnit, maxRecords=v._maxRecords)
+                                case nullableString(s):
+                                    raise DomainMismatchError()
+                                case float64(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=float64(s), align=v._align, bound=outBound, unit=outUnit, maxRecords=v._maxRecords)
+                                case nullableFloat64(s):
+                                    raise DomainMismatchError()
+                case row():
+                    raise DomainMismatchError("columnByIndexUserDataFrameRule requires user-level DataFrame; use columnByIndexDataFrameRule for row-level")
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.columnByIndexUserDataFrameRule", kind="method")
 
+    # auto-generated from `PrivJail.columnByNameDataFrameRule` (template `@privjail: def_method`)
     @egrpc.method
-    def drop(self,
-             labels  : ColumnType | ColumnsType | None = None,
-             *,
-             axis    : int | str                       = 0, # 0, 1, "index", "columns"
-             index   : ColumnType | ColumnsType | None = None,
-             columns : ColumnType | ColumnsType | None = None,
-             level   : int | None                      = None,
-             errors  : str                             = "raise", # "raise" | "ignore"
-             ) -> PrivDataFrame:
-        if axis not in (1, "columns") or index is not None:
-            raise DPError("Rows cannot be dropped")
+    def _col_by_name(self, x1: str) -> PrivSeries:
+        def __rule():
+            df = self
+            name = x1
+            match _colNameToIndex(df._value.columns, name):
+                case some(i):
+                    _lb2 = i
+                case none():
+                    raise IndexError((("column " + str(name)) + " not found"))
+            v = self
+            i = _lb2
+            match v._unit:
+                case row():
+                    match (some(v._domain[i]) if ((0 <= i) and (i < len(v._domain))) else none()):
+                        case none():
+                            raise IndexError((((("column " + str(i)) + " out of bounds (width ") + str(len(v._domain))) + ")"))
+                        case some(d):
+                            match d:
+                                case int64(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=int64(s), align=v._align, bound=some(v._bound), unit=row(), maxRecords=v._maxRecords)
+                                case nullableInt64(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=nullableInt64(s), align=v._align, bound=some(v._bound), unit=row(), maxRecords=v._maxRecords)
+                                case uint64(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=uint64(s), align=v._align, bound=some(v._bound), unit=row(), maxRecords=v._maxRecords)
+                                case nullableUInt64(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=nullableUInt64(s), align=v._align, bound=some(v._bound), unit=row(), maxRecords=v._maxRecords)
+                                case bool(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=bool(s), align=v._align, bound=some(v._bound), unit=row(), maxRecords=v._maxRecords)
+                                case nullableBool(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=nullableBool(s), align=v._align, bound=some(v._bound), unit=row(), maxRecords=v._maxRecords)
+                                case string(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=string(s), align=v._align, bound=some(v._bound), unit=row(), maxRecords=v._maxRecords)
+                                case nullableString(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=nullableString(s), align=v._align, bound=some(v._bound), unit=row(), maxRecords=v._maxRecords)
+                                case float64(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=float64(s), align=v._align, bound=some(v._bound), unit=row(), maxRecords=v._maxRecords)
+                                case nullableFloat64(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=nullableFloat64(s), align=v._align, bound=some(v._bound), unit=row(), maxRecords=v._maxRecords)
+                case user(keyCol, maxFreq):
+                    raise DomainMismatchError("columnByIndexDataFrameRule requires row-level DataFrame; use userToRowDataFrameRule first")
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.columnByNameDataFrameRule", kind="method")
 
-        if isinstance(labels, ColumnType):
-            drop_columns = [labels]
-        elif isinstance(labels, Sequence):
-            drop_columns = list(labels)
-        else:
-            raise TypeError
-
-        new_domains = {k: v for k, v in self.domains.items() if k not in drop_columns}
-        user_key_included = self._is_uldp() and self._user_key not in drop_columns
-
-        df = self._value.drop(labels, axis=axis, index=index, columns=columns, level=level, errors=errors) # type: ignore
-        return PrivDataFrame(data           = df,
-                             domains        = new_domains,
-                             distance       = self._distance if user_key_included else self._eldp_distance(),
-                             user_key       = self._user_key if user_key_included else None,
-                             user_max_freq  = self._user_max_freq if user_key_included else RealExpr.INF,
-                             parents        = [self],
-                             keep_alignment = True)
-
-    # TODO: add test
+    # auto-generated from `PrivJail.columnByNameUserDataFrameRule` (template `@privjail: def_method`)
     @egrpc.method
-    def sort_values(self,
-                    by        : ColumnType | ColumnsType,
-                    *,
-                    ascending : bool = True,
-                    ) -> PrivDataFrame:
-        df = self._value.sort_values(by, ascending=ascending, kind="stable")
-        return PrivDataFrame(data           = df,
-                             domains        = self.domains,
-                             distance       = self._distance,
-                             user_key       = self._user_key,
-                             user_max_freq  = self._user_max_freq,
-                             parents        = [self],
-                             keep_alignment = False)
+    def _user_col_by_name(self, x1: str) -> PrivSeries:
+        def __rule():
+            df = self
+            name = x1
+            match _colNameToIndex(df._value.columns, name):
+                case some(i):
+                    _lb2 = i
+                case none():
+                    raise IndexError((("column " + str(name)) + " not found"))
+            v = self
+            i = _lb2
+            match v._unit:
+                case user(key, maxFreq):
+                    outUnit = _userColSeriesUnit(key, maxFreq, i)
+                    outBound = _userColSeriesBound(key, maxFreq, v._bound, i)
+                    match (some(v._domain[i]) if ((0 <= i) and (i < len(v._domain))) else none()):
+                        case none():
+                            raise IndexError((((("column " + str(i)) + " out of bounds (width ") + str(len(v._domain))) + ")"))
+                        case some(d):
+                            match d:
+                                case int64(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=int64(s), align=v._align, bound=outBound, unit=outUnit, maxRecords=v._maxRecords)
+                                case nullableInt64(s):
+                                    raise DomainMismatchError()
+                                case uint64(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=uint64(s), align=v._align, bound=outBound, unit=outUnit, maxRecords=v._maxRecords)
+                                case nullableUInt64(s):
+                                    raise DomainMismatchError()
+                                case bool(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=bool(s), align=v._align, bound=outBound, unit=outUnit, maxRecords=v._maxRecords)
+                                case nullableBool(s):
+                                    raise DomainMismatchError()
+                                case string(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=string(s), align=v._align, bound=outBound, unit=outUnit, maxRecords=v._maxRecords)
+                                case nullableString(s):
+                                    raise DomainMismatchError()
+                                case float64(s):
+                                    return PrivSeries(value=v._value.iloc[:, i], domain=float64(s), align=v._align, bound=outBound, unit=outUnit, maxRecords=v._maxRecords)
+                                case nullableFloat64(s):
+                                    raise DomainMismatchError()
+                case row():
+                    raise DomainMismatchError("columnByIndexUserDataFrameRule requires user-level DataFrame; use columnByIndexDataFrameRule for row-level")
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.columnByNameUserDataFrameRule", kind="method")
 
+    # auto-generated from `PrivJail.selectColumnsDataFrameRule` (template `@privjail: def_method`)
     @egrpc.method
-    def replace(self,
-                to_replace : ElementType | None = None,
-                value      : ElementType | None = None,
-                ) -> PrivDataFrame:
-        self._assert_not_uldp()
-
-        if (not is_realnum(to_replace)) or (not is_realnum(value)):
-            # TODO: consider string and category dtype
-            raise NotImplementedError
-
-        new_domains = dict()
-        for col, domain in self.domains.items():
-            if domain.dtype == "int64" and _np.isnan(value):
-                new_domain = copy.copy(domain)
-                new_domain.dtype = "Int64"
-                new_domains[col] = new_domain
-
-            elif isinstance(domain, RealDomain):
-                a, b = domain.range
-                if (a is None or a <= to_replace) and (b is None or to_replace <= b):
-                    new_a = min(a, value) if a is not None else None
-                    new_b = max(b, value) if b is not None else None
-
-                    new_domain = copy.copy(domain)
-                    new_domain.range = (new_a, new_b)
-                    new_domains[col] = new_domain
-
+    def _select_columns(self, x1: list[int]) -> PrivDataFrame:
+        def __rule():
+            df = self
+            cols = x1
+            if all(((j < len(df._value.columns)) for j in cols)):
+                if all(((j < len(df._domain)) for j in cols)):
+                    match df._unit:
+                        case row():
+                            return PrivDataFrame(value=df._value.iloc[:, cols], domain=_selectColumnsDomain(cols, df._domain), align=df._align, bound=df._bound, unit=row(), maxRecords=df._maxRecords)
+                        case user(key, mf):
+                            match _selectedKeyPosition(cols, key):
+                                case some(newKey):
+                                    return PrivDataFrame(value=df._value.iloc[:, cols], domain=_selectColumnsDomain(cols, df._domain), align=df._align, bound=df._bound, unit=user(newKey, mf), maxRecords=df._maxRecords)
+                                case none():
+                                    match mf:
+                                        case none():
+                                            raise DomainUnboundedError()
+                                        case some(m):
+                                            return PrivDataFrame(value=df._value.iloc[:, cols], domain=_selectColumnsDomain(cols, df._domain), align=df._align, bound=(m * df._bound), unit=row(), maxRecords=df._maxRecords)
                 else:
-                    new_domains[col] = domain
-
+                    raise DomainMismatchError("selectColumnsDataFrameRule requires selected columns to exist in the tracked domain")
             else:
-                new_domains[col] = domain
+                raise IndexError((("selectColumnsDataFrameRule column out of bounds (width " + str(len(df._value.columns))) + ")"))
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.selectColumnsDataFrameRule", kind="method")
 
-        df = self._value.replace(to_replace, value)
-        return PrivDataFrame(data           = df,
-                             domains        = new_domains,
-                             distance       = self._distance,
-                             parents        = [self],
-                             keep_alignment = True)
-
+    # auto-generated from `PrivJail.selectColumnsByNameDataFrameRule` (template `@privjail: def_method`)
     @egrpc.method
-    def dropna(self, *, ignore_index: bool = False) -> PrivDataFrame:
-        if ignore_index:
-            raise DPError("`ignore_index` must be False. Index cannot be reindexed with positions.")
-
-        new_domains = dict()
-        for col, domain in self.domains.items():
-            if domain.dtype == "Int64":
-                new_domain = copy.copy(domain)
-                new_domain.dtype = "int64"
-                new_domains[col] = new_domain
+    def _select_columns_by_name(self, x1: list[str]) -> PrivDataFrame:
+        def __rule():
+            df = self
+            names = x1
+            _mapm_out = []
+            _t2 = (some(_mapm_out) if all((((_mapm_result := _colNameToIndex(df._value.columns, _mapm_item)), ((_mapm_out.append(_mapm_result.payload) is None) if isinstance(_mapm_result, some) else False))[-1] for _mapm_item in names)) else none())
+            match _t2:
+                case some(idxs):
+                    _lb2 = idxs
+                case none():
+                    raise IndexError("column not found")
+            df = self
+            cols = _lb2
+            if all(((j < len(df._value.columns)) for j in cols)):
+                if all(((j < len(df._domain)) for j in cols)):
+                    match df._unit:
+                        case row():
+                            return PrivDataFrame(value=df._value.iloc[:, cols], domain=_selectColumnsDomain(cols, df._domain), align=df._align, bound=df._bound, unit=row(), maxRecords=df._maxRecords)
+                        case user(key, mf):
+                            match _selectedKeyPosition(cols, key):
+                                case some(newKey):
+                                    return PrivDataFrame(value=df._value.iloc[:, cols], domain=_selectColumnsDomain(cols, df._domain), align=df._align, bound=df._bound, unit=user(newKey, mf), maxRecords=df._maxRecords)
+                                case none():
+                                    match mf:
+                                        case none():
+                                            raise DomainUnboundedError()
+                                        case some(m):
+                                            return PrivDataFrame(value=df._value.iloc[:, cols], domain=_selectColumnsDomain(cols, df._domain), align=df._align, bound=(m * df._bound), unit=row(), maxRecords=df._maxRecords)
+                else:
+                    raise DomainMismatchError("selectColumnsDataFrameRule requires selected columns to exist in the tracked domain")
             else:
-                new_domains[col] = domain
+                raise IndexError((("selectColumnsDataFrameRule column out of bounds (width " + str(len(df._value.columns))) + ")"))
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.selectColumnsByNameDataFrameRule", kind="method")
 
-        return PrivDataFrame(data           = self._value.dropna(),
-                             domains        = new_domains,
-                             distance       = self._distance,
-                             user_key       = self._user_key,
-                             user_max_freq  = self._user_max_freq,
-                             parents        = [self],
-                             keep_alignment = True)
-
-    def groupby(self,
-                by         : ColumnType | ColumnsType,
-                level      : int | None = None, # TODO: support multiindex?
-                as_index   : bool       = True,
-                sort       : bool       = True,
-                group_keys : bool       = True,
-                observed   : bool       = True,
-                dropna     : bool       = True,
-                ) -> PrivDataFrameGroupBy | PrivDataFrameGroupByUser:
-        from .groupby import _do_group_by
-        return _do_group_by(self, by, level=level, as_index=as_index, sort=sort,
-                            group_keys=group_keys, observed=observed, dropna=dropna)
-
+    # auto-generated from `PrivJail.maskDataFrameRule` (template `@privjail: def_method`)
     @egrpc.method
-    def sum(self) -> SensitiveSeries[int] | SensitiveSeries[float]:
-        distances = [self._distance * sum_sensitivity(domain) for col, domain in self.domains.items()]
-        data = self._value.sum()
-        if all(domain.dtype in ("int64", "Int64") for domain in self.domains.values()):
-            return SensitiveSeries[int](data,
-                                        distance_group_axes   = (0,),
-                                        partitioned_distances = distances,
-                                        parents               = [self])
-        else:
-            return SensitiveSeries[float](data,
-                                          distance_group_axes   = (0,),
-                                          partitioned_distances = distances,
-                                          parents               = [self])
+    def _mask(self, x1: PrivSeries) -> PrivDataFrame:
+        def __rule():
+            c = privjail.counter
+            df = self
+            mask = x1
+            match df._unit:
+                case user(keyCol, maxFreq):
+                    raise DomainMismatchError()
+                case row():
+                    match mask._domain:
+                        case int64(s):
+                            raise DomainMismatchError()
+                        case nullableInt64(s):
+                            raise DomainMismatchError()
+                        case uint64(s):
+                            raise DomainMismatchError()
+                        case nullableUInt64(s):
+                            raise DomainMismatchError()
+                        case bool(s):
+                            if (df._align == mask._align):
+                                privjail.counter = (c + 1)
+                                return PrivDataFrame(value=((n := min(df._value.shape[0], mask._value.values.shape[0])), ((df_p := df._value.head(n)), ((mask_p := mask._value.iloc[:n].astype('bool')), df_p.iloc[mask_p.values])[-1])[-1])[-1], domain=df._domain, align=c, bound=df._bound, unit=df._unit, maxRecords=df._maxRecords)
+                            else:
+                                raise AlignmentMismatchError()
+                        case nullableBool(s):
+                            raise DomainMismatchError()
+                        case string(s):
+                            raise DomainMismatchError()
+                        case nullableString(s):
+                            raise DomainMismatchError()
+                        case float64(s):
+                            raise DomainMismatchError()
+                        case nullableFloat64(s):
+                            raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.maskDataFrameRule", kind="method")
 
-    def mean(self, eps: float) -> _pd.Series[float]:
-        eps_each = eps / len(self.columns)
-        data = [self[col].mean(eps=eps_each) for col in self.columns]
-        return _pd.Series(data, index=self.columns)
-
+    # auto-generated from `PrivJail.maskUserDataFrameRule` (template `@privjail: def_method`)
     @egrpc.method
-    def sample(self,
-               n       : int | None = None,
-               frac    : int | None = None,
-               replace : bool       = False,
-               ) -> PrivDataFrame:
-        # TODO: consider more parameters
-        assert n is None
-        assert frac is not None
-        assert frac <= 1
-        assert not replace
-        return PrivDataFrame(data           = self._value.sample(frac=frac),
-                             domains        = self.domains,
-                             distance       = self._distance,
-                             user_key       = self._user_key,
-                             user_max_freq  = self._user_max_freq,
-                             parents        = [self],
-                             keep_alignment = False)
+    def _user_mask(self, x1: PrivSeries) -> PrivDataFrame:
+        def __rule():
+            c = privjail.counter
+            df = self
+            mask = x1
+            match df._unit:
+                case row():
+                    raise DomainMismatchError()
+                case user(_key, _mf):
+                    match mask._domain:
+                        case int64(s):
+                            raise DomainMismatchError()
+                        case nullableInt64(s):
+                            raise DomainMismatchError()
+                        case uint64(s):
+                            raise DomainMismatchError()
+                        case nullableUInt64(s):
+                            raise DomainMismatchError()
+                        case bool(s):
+                            if (df._align == mask._align):
+                                privjail.counter = (c + 1)
+                                return PrivDataFrame(value=((n := min(df._value.shape[0], mask._value.values.shape[0])), ((df_p := df._value.head(n)), ((mask_p := mask._value.iloc[:n].astype('bool')), df_p.iloc[mask_p.values])[-1])[-1])[-1], domain=df._domain, align=c, bound=df._bound, unit=df._unit, maxRecords=df._maxRecords)
+                            else:
+                                raise AlignmentMismatchError()
+                        case nullableBool(s):
+                            raise DomainMismatchError()
+                        case string(s):
+                            raise DomainMismatchError()
+                        case nullableString(s):
+                            raise DomainMismatchError()
+                        case float64(s):
+                            raise DomainMismatchError()
+                        case nullableFloat64(s):
+                            raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.maskUserDataFrameRule", kind="method")
 
-@egrpc.remoteclass
-class SensitiveDataFrame(Prisoner[_pd.DataFrame]):
-    _distance_group_axes   : tuple[int, ...] | None
-    _partitioned_distances : list[RealExpr] | None
-    _distributed_df        : _pd.DataFrame | None
+    # auto-generated from `PrivJail.assignColumnByNameDataFrameRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _assign_column_by_name(self, x1: str, x2: PrivSeries) -> PrivDataFrame:
+        def __rule():
+            df = self
+            name = x1
+            _lb3 = isinstance(_colNameToIndex(df._value.columns, name), some)
+            if _lb3:
+                df = self
+                name = x1
+                match _colNameToIndex(df._value.columns, name):
+                    case some(i):
+                        _lb4 = i
+                    case none():
+                        raise IndexError((("column " + str(name)) + " not found"))
+                df = self
+                i = _lb4
+                series = x2
+                match (some(df._domain[i]) if ((0 <= i) and (i < len(df._domain))) else none()):
+                    case none():
+                        raise DomainMismatchError()
+                    case some(val):
+                        match df._unit:
+                            case user(key, maxFreq):
+                                if (i == key):
+                                    raise DomainMismatchError()
+                                else:
+                                    if (df._align == series._align):
+                                        return PrivDataFrame(value=((n := min(df._value.shape[0], series._value.values.shape[0])), df._value.head(n).copy(deep=False).pipe(lambda _df: (_df.isetitem(i, series._value.iloc[:n].array), _df)[1]))[-1], domain=[(series._domain if (_j == i) else _x) for _j, _x in enumerate(df._domain)], align=df._align, bound=df._bound, unit=df._unit, maxRecords=df._maxRecords)
+                                    else:
+                                        raise AlignmentMismatchError()
+                            case row():
+                                if (df._align == series._align):
+                                    return PrivDataFrame(value=((n := min(df._value.shape[0], series._value.values.shape[0])), df._value.head(n).copy(deep=False).pipe(lambda _df: (_df.isetitem(i, series._value.iloc[:n].array), _df)[1]))[-1], domain=[(series._domain if (_j == i) else _x) for _j, _x in enumerate(df._domain)], align=df._align, bound=df._bound, unit=df._unit, maxRecords=df._maxRecords)
+                                else:
+                                    raise AlignmentMismatchError()
+            else:
+                df = self
+                name = x1
+                series = x2
+                match _colNameToIndex(df._value.columns, name):
+                    case some(val):
+                        raise IndexError((("column " + str(name)) + " already exists"))
+                    case none():
+                        match df._unit:
+                            case user(key, maxFreq):
+                                if (key < len(df._domain)):
+                                    if (df._align == series._align):
+                                        return PrivDataFrame(value=((n := min(df._value.shape[0], series._value.values.shape[0])), df._value.head(n).copy(deep=False).pipe(lambda _df: (_df.insert(_df.shape[1], name, series._value.iloc[:n].array, allow_duplicates=True), _df)[1]))[-1], domain=(df._domain + [series._domain]), align=df._align, bound=df._bound, unit=df._unit, maxRecords=df._maxRecords)
+                                    else:
+                                        raise AlignmentMismatchError()
+                                else:
+                                    raise DomainMismatchError()
+                            case row():
+                                if (df._align == series._align):
+                                    return PrivDataFrame(value=((n := min(df._value.shape[0], series._value.values.shape[0])), df._value.head(n).copy(deep=False).pipe(lambda _df: (_df.insert(_df.shape[1], name, series._value.iloc[:n].array, allow_duplicates=True), _df)[1]))[-1], domain=(df._domain + [series._domain]), align=df._align, bound=df._bound, unit=df._unit, maxRecords=df._maxRecords)
+                                else:
+                                    raise AlignmentMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1, x2), rule="PrivJail.assignColumnByNameDataFrameRule", kind="method")
 
-    def __init__(self,
-                 data                  : Any,
-                 distance_group_axes   : tuple[int, ...] | None    = None,
-                 distance              : RealExpr | None           = None,
-                 partitioned_distances : Sequence[RealExpr] | None = None,
-                 index                 : Any                       = None,
-                 columns               : Any                       = None,
-                 *,
-                 parents               : Sequence[Prisoner[Any]]   = [],
-                 accountant            : Accountant[Any] | None    = None,
-                 distributed_df        : _pd.DataFrame | None      = None,
-                 ):
-        self._distance_group_axes = tuple(distance_group_axes) if distance_group_axes is not None else None
-        self._partitioned_distances = list(partitioned_distances) if partitioned_distances is not None else None
-        self._distributed_df = distributed_df
+    # auto-generated from `PrivJail.userToRowDataFrameRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def to_row(self) -> PrivDataFrame:
+        def __rule():
+            df = self
+            match df._unit:
+                case row():
+                    raise DomainMismatchError()
+                case user(keyCol, mf):
+                    match mf:
+                        case none():
+                            raise DomainUnboundedError()
+                        case some(k):
+                            return PrivDataFrame(value=df._value, domain=df._domain, align=df._align, bound=(k * df._bound), unit=row(), maxRecords=df._maxRecords)
+        return post_rule_inherit_accountant(__rule(), inputs=(self,), rule="PrivJail.userToRowDataFrameRule", kind="method")
 
-        df = _pd.DataFrame(data, index=index, columns=columns)
+    # auto-generated from `PrivJail.headRowsDataFrameRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _head_rows(self, x1: int) -> PrivDataFrame:
+        def __rule():
+            c = privjail.counter
+            df = self
+            k = x1
+            match df._unit:
+                case user(keyCol, maxFreq):
+                    raise DomainMismatchError("headRowsDataFrameRule requires row-level DataFrame; use userToRowDataFrameRule first")
+                case row():
+                    privjail.counter = (c + 1)
+                    return PrivDataFrame(value=df._value.head(k), domain=df._domain, align=c, bound=(2 * df._bound), unit=df._unit, maxRecords=_capDataFrameMaxRecords(df._maxRecords, k))
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.headRowsDataFrameRule", kind="method")
 
-        if self._distance_group_axes is None:
-            if distance is None:
-                raise ValueError("`distance` must be specified when distance_group_axes is None.")
-            if self._partitioned_distances is not None:
-                raise ValueError("`partitioned_distances` must not be provided when distance_group_axes is None.")
+    # auto-generated from `PrivJail.tailRowsDataFrameRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _tail_rows(self, x1: int) -> PrivDataFrame:
+        def __rule():
+            c = privjail.counter
+            df = self
+            k = x1
+            match df._unit:
+                case user(keyCol, maxFreq):
+                    raise DomainMismatchError("tailRowsDataFrameRule requires row-level DataFrame; use userToRowDataFrameRule first")
+                case row():
+                    privjail.counter = (c + 1)
+                    return PrivDataFrame(value=df._value.tail(k), domain=df._domain, align=c, bound=(2 * df._bound), unit=df._unit, maxRecords=_capDataFrameMaxRecords(df._maxRecords, k))
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.tailRowsDataFrameRule", kind="method")
 
-        elif self._distance_group_axes == (1,):
-            if self._partitioned_distances is None:
-                raise ValueError("`partitioned_distances` is required when distance_group_axes=(1,).")
-            if len(df.columns) != len(self._partitioned_distances):
-                raise ValueError("`partitioned_distances` length must match the number of columns.")
+    # auto-generated from `PrivJail.sortValuesByNameDataFrameRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _sort_values_by_name(self, x1: str) -> PrivDataFrame:
+        def __rule():
+            c = privjail.counter
+            df = self
+            name = x1
+            match df._unit:
+                case user(keyCol, maxFreq):
+                    raise DomainMismatchError("sortValuesByNameDataFrameRule requires row-level DataFrame; use userToRowDataFrameRule first")
+                case row():
+                    match _uniqueColNameToIndex(df._value.columns, name):
+                        case none():
+                            raise IndexError((("column " + str(name)) + " not found"))
+                        case some(i):
+                            match (some(df._domain[i]) if ((0 <= i) and (i < len(df._domain))) else none()):
+                                case none():
+                                    raise IndexError((("column " + str(i)) + " has no domain"))
+                                case some(dom):
+                                    match dom:
+                                        case int64(IntRange(d)):
+                                            match ((some(d.lo) if d.lo is not None else none()), (some(d.hi) if d.hi is not None else none())):
+                                                case (some(lo), some(hi)):
+                                                    if (((-9223372036854775808) <= lo) and ((lo <= hi) and (hi <= 9223372036854775807))):
+                                                        _t2 = some([(lo + off) for off in list(range((max(int((hi - lo)), 0) + 1)))])
+                                                    else:
+                                                        _t2 = none()
+                                                case (x, x_2):
+                                                    _t2 = none()
+                                        case x:
+                                            _t2 = none()
+                                    match _t2:
+                                        case none():
+                                            raise DomainMismatchError("sortValuesByNameDataFrameRule requires a finite int64 range key column")
+                                        case some(targets):
+                                            privjail.counter = (c + 1)
+                                            return PrivDataFrame(value=df._value.sort_values(by=name, kind='stable'), domain=df._domain, align=c, bound=df._bound, unit=df._unit, maxRecords=df._maxRecords)
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.sortValuesByNameDataFrameRule", kind="method")
 
-            distance = sum(self._partitioned_distances, start=RealExpr(0))
+    # auto-generated from `PrivJail.dropnaAnyUnitDataFrameRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def dropna(self) -> PrivDataFrame:
+        def __rule():
+            c = privjail.counter
+            df = self
+            match df._unit:
+                case row():
+                    b = True
+                case user(keyCol, maxFreq):
+                    b = False
+            _lb1 = b
+            if _lb1:
+                df = self
+                match df._unit:
+                    case user(keyCol, maxFreq):
+                        raise DomainMismatchError()
+                    case row():
+                        privjail.counter = (c + 1)
+                        return PrivDataFrame(value=df._value.dropna(), domain=[((lambda _m1: (((lambda s: int64(s)))(_m1.spec) if isinstance(_m1, nullableInt64) else (((lambda s: uint64(s)))(_m1.spec) if isinstance(_m1, nullableUInt64) else (((lambda s: bool(s)))(_m1.spec) if isinstance(_m1, nullableBool) else (((lambda s: string(s)))(_m1.spec) if isinstance(_m1, nullableString) else (((lambda s: float64(s)))(_m1.spec) if isinstance(_m1, nullableFloat64) else ((lambda d: d))(_m1))))))))(_x) for _x in df._domain], align=c, bound=df._bound, unit=df._unit, maxRecords=df._maxRecords)
+            else:
+                df = self
+                match df._unit:
+                    case row():
+                        raise DomainMismatchError()
+                    case user(keyCol, maxFreq):
+                        privjail.counter = (c + 1)
+                        return PrivDataFrame(value=df._value.dropna(), domain=[((lambda _m1: (((lambda s: int64(s)))(_m1.spec) if isinstance(_m1, nullableInt64) else (((lambda s: uint64(s)))(_m1.spec) if isinstance(_m1, nullableUInt64) else (((lambda s: bool(s)))(_m1.spec) if isinstance(_m1, nullableBool) else (((lambda s: string(s)))(_m1.spec) if isinstance(_m1, nullableString) else (((lambda s: float64(s)))(_m1.spec) if isinstance(_m1, nullableFloat64) else ((lambda d: d))(_m1))))))))(_x) for _x in df._domain], align=c, bound=df._bound, unit=df._unit, maxRecords=df._maxRecords)
+        return post_rule_inherit_accountant(__rule(), inputs=(self,), rule="PrivJail.dropnaAnyUnitDataFrameRule", kind="method")
 
-        else:
-            raise ValueError("Unsupported distance_group_axes for SensitiveDataFrame.")
+    # auto-generated from `PrivJail.headByUserByNameDataFrameRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _head_by_user_by_name(self, x1: str, x2: int) -> PrivDataFrame:
+        def __rule():
+            c = privjail.counter
+            df = self
+            name = x1
+            match _colNameToIndex(df._value.columns, name):
+                case some(i):
+                    _lb3 = i
+                case none():
+                    raise IndexError((("column " + str(name)) + " not found"))
+            df = self
+            key = _lb3
+            k_int = x2
+            if (0 <= k_int):
+                k = max(int(k_int), 0)
+                match df._unit:
+                    case row():
+                        raise DomainMismatchError()
+                    case user(key_p, maxFreq):
+                        if (key_p == key):
+                            privjail.counter = (c + 1)
+                            return PrivDataFrame(value=df._value.groupby(df._value.iloc[:, key], dropna=False).head(k).reset_index(drop=True), domain=df._domain, align=c, bound=df._bound, unit=user(key, some(_headByUserOutputMaxFreq(k, maxFreq))), maxRecords=df._maxRecords)
+                        else:
+                            raise DomainMismatchError()
+            else:
+                raise ValueError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1, x2), rule="PrivJail.headByUserByNameDataFrameRule", kind="method")
 
-        super().__init__(value=df, distance=distance, parents=parents, accountant=accountant)
+    # auto-generated from `PrivJail.sumDataFrameRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def sum(self) -> PrivAggSeries:
+        def __rule():
+            df = self
+            match df._unit:
+                case user(keyCol, maxFreq):
+                    raise DomainMismatchError("sumDataFrameRule requires row-level DataFrame")
+                case row():
+                    match df._maxRecords:
+                        case none():
+                            raise DomainUnboundedError("sumDataFrameRule requires input.maxRecords to be set")
+                        case some(N):
+                            if (len(df._value.columns) == len(df._domain)):
+                                match _perColumnMaxAbsAll_q(df._domain):
+                                    case none():
+                                        raise DomainMismatchError("sumDataFrameRule requires bounded int64 columns")
+                                    case some(maxAbsList):
+                                        if all((((N * C) <= abs(9223372036854775807)) for C in maxAbsList)):
+                                            sums = df._value.sum()
+                                            return PrivAggSeries(value=sums, layout=byValue(), domain=[int64(IntRange(interval((-(N * C)), (N * C)))) for C in maxAbsList], bound=[AggBound(l0=none(), l1=some(aggScalarNat((df._bound * C))), linf=none(), l2=none()) for C in maxAbsList])
+                                        else:
+                                            raise ValueError("sumDataFrameRule requires N * maxAbs(col) to fit Int64")
+                            else:
+                                raise DomainMismatchError("sumDataFrameRule requires schema/columns length agreement")
+        return post_rule_inherit_accountant(__rule(), inputs=(self,), rule="PrivJail.sumDataFrameRule", kind="method")
 
-    def _distance_of(self, key: ElementType) -> RealExpr:
-        distances = self._ensure_partitioned_distances()
-        icol = self.columns.get_loc(key)
-        assert isinstance(icol, int)
-        return distances[icol]
+    # auto-generated from `PrivJail.dataFrameToInt64NDArrayRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _to_numpy_int64(self) -> PrivNDArray:
+        def __rule():
+            df = self
+            match df._unit:
+                case user(keyCol, maxFreq):
+                    raise DomainMismatchError()
+                case row():
+                    if _allInt(df._domain):
+                        ncols = len(df._domain)
+                        return PrivNDArray(storage=df._value.iloc[:, :ncols].to_numpy(dtype='int64', copy=True), pshape=[record(), shapeFixed(ncols)], align=df._align, bound=df._bound, domain=ndDomainInt64(some(_int64Linf(df._domain)), none(), none()), maxRecords=df._maxRecords)
+                    else:
+                        raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self,), rule="PrivJail.dataFrameToInt64NDArrayRule", kind="method")
 
-    def _ensure_partitioned_distances(self) -> list[RealExpr]:
-        if self._distance_group_axes is None:
-            if self._partitioned_distances is None:
-                self._partitioned_distances = self._distance.create_exclusive_children(len(self.columns))
+    # auto-generated from `PrivJail.dataFrameToFloat64NDArrayRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _to_numpy_float64(self) -> PrivNDArray:
+        def __rule():
+            df = self
+            match df._unit:
+                case user(keyCol, maxFreq):
+                    raise DomainMismatchError()
+                case row():
+                    if _allFloat(df._domain):
+                        ncols = len(df._domain)
+                        return PrivNDArray(storage=df._value.iloc[:, :ncols].to_numpy(dtype='float64', copy=True), pshape=[record(), shapeFixed(ncols)], align=df._align, bound=df._bound, domain=ndDomainFloat64(False, none(), none(), none()), maxRecords=df._maxRecords)
+                    else:
+                        raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self,), rule="PrivJail.dataFrameToFloat64NDArrayRule", kind="method")
 
-        elif self._distance_group_axes == (1,):
-            assert self._partitioned_distances is not None
+    def __init__(
+        self,
+        value: pd.DataFrame,
+        domain: Sequence[ValueDomain],
+        align: int,
+        bound: int,
+        unit: row | user,
+        maxRecords: int | none | some[int] | None,
+        *,
+        accountant: Accountant[Any] | None = None,
+    ) -> None:
+        if not isinstance(value, pd.DataFrame):
+            raise TypeError("PrivDataFrame raw value must be a pd.DataFrame")
+        _check_nonnegative_int("align", align)
+        _check_nonnegative_int("bound", bound)
+        if not isinstance(unit, (row, user)):
+            raise TypeError("unit must be row() or user(...)")
 
-        else:
-            raise ValueError("Unsupported distance_group_axes for SensitiveDataFrame.")
+        self._value = value
+        self._columns = list(value.columns)
+        self._domain = list(domain)
+        self._align = align
+        self._bound = bound
+        self._unit = unit
+        self._maxRecords = _normalize_optional_int("maxRecords", maxRecords)
+        init_accountant(self, accountant)
 
-        assert self._partitioned_distances is not None
-        return self._partitioned_distances
+    @egrpc.property
+    def accountant(self) -> Accountant[Any]:
+        return self._accountant
 
-    def _wrap_sensitive_value(self,
-                              value      : ElementType,
-                              column     : ElementType,
-                              distance   : RealExpr,
-                              parents    : Sequence[Prisoner[Any]],
-                              accountant : Accountant[Any] | None = None,
-                              ) -> SensitiveInt | SensitiveFloat:
-        dtype = self.dtypes[column]
+    @accountant.setter
+    def accountant(self, accountant: Accountant[Any]) -> None:
+        assign_accountant(self, accountant)
 
-        if dtype in ["int64", "Int64"]:
-            assert is_integer(value)
-            return SensitiveInt(value, distance=distance, parents=parents, accountant=accountant)
-        elif dtype in ["float64", "Float64"]:
-            assert is_floating(value)
-            return SensitiveFloat(value, distance=distance, parents=parents, accountant=accountant)
-        else:
-            raise Exception
+    @property
+    def domains(self) -> dict[str, PublicDomain]:
+        return {
+            str(col): public_domain_view(domain)
+            for col, domain in zip(self._display_columns(), self._display_domain())
+        }
 
-    def _get_distributed_df(self) -> _pd.DataFrame:
-        assert self._distance_group_axes is None
+    def _display_columns(self) -> list[str]:
+        fields = getattr(self, "__dict__", {})
+        if "_columns" in fields:
+            return [str(col) for col in self._columns]
+        if "_value" in fields:
+            return [str(col) for col in self._value.columns]
+        return list(self.columns)
 
-        if self._distributed_df is None:
-            effective_max_distance = float(self._distance.max())
-            if effective_max_distance != 1.0:
-                raise DPError("Parallel composition requires adjacent databases (max_distance=1)")
+    def _display_domain(self) -> list[ValueDomain]:
+        fields = getattr(self, "__dict__", {})
+        if "_domain" in fields:
+            return list(self._domain)
+        return list(self.domain)
 
-            distances = self._ensure_partitioned_distances()
-            n_children = len(self.index) * len(self.columns)
-            child_accountants = iter(self.accountant.create_parallel_accountants(n_children))
-
-            ddf = _pd.DataFrame(index=self.index, columns=self.columns)
-
-            for col, dc in zip(self.columns, distances):
-                for idx, d in zip(self.index, dc.create_exclusive_children(len(self.index))):
-                    child_accountant = next(child_accountants)
-                    ddf.loc[idx, col] = self._wrap_sensitive_value(self._value.loc[idx, col], column=col, distance=d, parents=[self], # type: ignore
-                                                                   accountant=child_accountant)
-
-            self._distributed_df = ddf
-
-        return self._distributed_df
-
-    def _get_dummy_df(self) -> _pd.DataFrame:
-        dummy_data = [['***' for _ in self.columns] for _ in self.index]
-        return _pd.DataFrame(dummy_data, index=self.index, columns=self.columns)
+    def _get_dummy_df(self, n_rows: int = 3) -> pd.DataFrame:
+        # Match the legacy REPL display: show public column metadata, never
+        # private cell values.
+        columns = self._display_columns()
+        index = list(range(n_rows)) + ["..."]
+        dummy_data = [["***" for _ in columns] for _ in range(n_rows)]
+        dummy_data.append(["..." for _ in columns])
+        return pd.DataFrame(dummy_data, index=index, columns=columns)
 
     def __str__(self) -> str:
-        with _pd.option_context('display.show_dimensions', False):
+        with pd.option_context("display.show_dimensions", False):
             return self._get_dummy_df().__str__()
 
     def __repr__(self) -> str:
-        with _pd.option_context('display.show_dimensions', False):
+        with pd.option_context("display.show_dimensions", False):
             return self._get_dummy_df().__repr__()
 
     def _repr_html_(self) -> Any:
-        with _pd.option_context('display.show_dimensions', False):
-            return self._get_dummy_df()._repr_html_() # type: ignore
+        with pd.option_context("display.show_dimensions", False):
+            return self._get_dummy_df()._repr_html_()  # type: ignore[attr-defined]
 
-    def __len__(self) -> int:
-        return self.shape[0]
+    def col(self, key: int | str) -> PrivSeries:
+        if isinstance(key, str):
+            if self.is_row():
+                return self._col_by_name(key)
+            return self._user_col_by_name(key)
+        if isinstance(key, builtins.bool) or not isinstance(key, Integral):
+            raise TypeError("PrivDataFrame.col requires an integer index or column name")
+        index = int(key)
+        if self.is_row():
+            return self._col(index)
+        return self._user_col(index)
 
-    @egrpc.multimethod
-    def __getitem__(self, key: ElementType) -> SensitiveSeries[ElementType]:
-        if self._distance_group_axes is None:
-            ddf = self._get_distributed_df()
-            return SensitiveSeries[ElementType](self._value[key],
-                                                distance_group_axes = None,
-                                                distance            = self._distance_of(key),
-                                                index               = self.index,
-                                                name                = key,
-                                                parents             = [self],
-                                                distributed_ser     = ddf[key])
+    def select_columns(self, columns: Sequence[int] | Sequence[str]) -> PrivDataFrame:
+        if isinstance(columns, (str, bytes)) or not isinstance(columns, SequenceABC):
+            raise TypeError("PrivDataFrame.select_columns requires a sequence of columns")
+        cols = list(columns)
+        if all(not isinstance(col, builtins.bool) and isinstance(col, Integral) for col in cols):
+            int_cols = [int(col) for col in cols]
+            if any(col < 0 for col in int_cols):
+                raise IndexError("PrivDataFrame.select_columns column index out of bounds")
+            return self._select_columns(int_cols)
+        if all(isinstance(col, str) for col in cols):
+            return self._select_columns_by_name(cols)
+        raise TypeError("PrivDataFrame.select_columns requires all-int or all-str columns")
 
-        elif self._distance_group_axes == (1,):
-            return SensitiveSeries[ElementType](self._value[key],
-                                                distance_group_axes = None,
-                                                distance            = self._distance_of(key),
-                                                index               = self.index,
-                                                name                = key,
-                                                parents             = [self])
+    def head(self, n: int) -> PrivDataFrame:
+        if isinstance(n, builtins.bool) or not isinstance(n, Integral):
+            raise TypeError("PrivDataFrame.head requires an integer row count")
+        if int(n) < 0:
+            raise ValueError("PrivDataFrame.head row count must be nonnegative")
+        return self._head_rows(int(n))
 
-        else:
-            raise Exception
+    def tail(self, n: int) -> PrivDataFrame:
+        if isinstance(n, builtins.bool) or not isinstance(n, Integral):
+            raise TypeError("PrivDataFrame.tail requires an integer row count")
+        if int(n) < 0:
+            raise ValueError("PrivDataFrame.tail row count must be nonnegative")
+        return self._tail_rows(int(n))
 
-    @egrpc.property
-    def index(self) -> _pd.Index:
-        return self._value.index
+    def sort_values(self, by: str, *, ascending: bool = True) -> PrivDataFrame:
+        if not isinstance(by, str):
+            raise TypeError("PrivDataFrame.sort_values currently requires a column name")
+        if ascending is not True:
+            raise NotImplementedError("PrivDataFrame.sort_values currently supports ascending=True only")
+        return self._sort_values_by_name(by)
 
-    @egrpc.property
-    def columns(self) -> _pd.Index:
-        return self._value.columns
+    def groupby(self, key: str | Sequence[str]) -> PrivDataFrameGroupBy:
+        return PrivDataFrameGroupBy(self, key)
 
-    # FIXME
+    def with_column(self, key: str, value: PrivSeries) -> PrivDataFrame:
+        if not isinstance(key, str):
+            raise TypeError("PrivDataFrame.with_column requires a string column name")
+        if not isinstance(value, PrivSeries):
+            raise TypeError("PrivDataFrame.with_column requires a PrivSeries value")
+        return self._assign_column_by_name(key, value)
+
+    def __setitem__(self, key: str, value: PrivSeries) -> None:
+        updated = self.with_column(key, value)
+        if _transfer_remote_ref(self, updated):
+            return
+        self._value = updated._value
+        self._domain = updated._domain
+        self._align = updated._align
+        self._bound = updated._bound
+        self._unit = updated._unit
+        self._maxRecords = updated._maxRecords
+        if hasattr(updated, "_accountant"):
+            self._accountant = updated._accountant
+        if hasattr(updated, "_accounting_group"):
+            self._accounting_group = updated._accounting_group
+
+    def to_numpy(self) -> Any:
+        kinds = [domain.kind for domain in self.domain]
+        if not self.is_row():
+            raise DomainMismatchError("PrivDataFrame.to_numpy requires a row-level DataFrame")
+        if all(kind == "int64" for kind in kinds):
+            return self._to_numpy_int64()
+        if all(kind == "float64" for kind in kinds):
+            return self._to_numpy_float64()
+        raise DomainMismatchError("PrivDataFrame.to_numpy requires all-int64 or all-float64 columns")
+
     @property
-    def dtypes(self) -> _pd.Series[Any]:
-        return self._value.dtypes
+    def values(self) -> Any:
+        return self.to_numpy()
 
-    @egrpc.property
-    def name(self) -> str | None:
-        return str(self._value.name) if self._value.name is not None else None
+    def __getitem__(
+        self,
+        key: str | Sequence[str] | PrivSeries,
+    ) -> PrivSeries | PrivDataFrame:
+        if isinstance(key, PrivSeries):
+            if self.is_row():
+                return self._mask(key)
+            return self._user_mask(key)
+        if isinstance(key, str):
+            return self.col(key)
+        if isinstance(key, SequenceABC) and not isinstance(key, (str, bytes)):
+            columns = list(key)
+            if all(isinstance(col, str) for col in columns):
+                return self._select_columns_by_name(columns)
+            raise TypeError("PrivDataFrame.__getitem__ column lists must contain column names")
+        raise TypeError("PrivDataFrame.__getitem__ expects a column name, list of names, or boolean PrivSeries")
 
-    @egrpc.property
-    def shape(self) -> tuple[int, int]:
-        return self._value.shape
 
-    @egrpc.property
-    def size(self) -> int:
-        return self._value.size
+def _maxAbs_q(d):
+    match ((some(d.lo) if d.lo is not None else none()), (some(d.hi) if d.hi is not None else none())):
+        case (some(lo), some(hi)):
+            _ret = some(max(abs(lo), abs(hi)))
+        case (x, x_2):
+            _ret = none()
+    return _ret
 
-    @egrpc.method
-    def to_numpy(self, copy: bool | None = None) -> SensitiveNDArray:
-        if copy is None or not copy:
-            raise NotImplementedError("`copy` must be True in privjail to_numpy().")
 
-        try:
-            array = self._value.to_numpy(dtype=float, copy=copy)
-        except (TypeError, ValueError) as exc:
-            raise DPError("All columns must have RealDomain to be converted to NDArray.") from exc
+def _allFloat(pd):
+    _ret = all((((lambda _m0: (((lambda s: True))(_m0.spec) if isinstance(_m0, float64) else ((lambda x: False))(_m0))))(d) for d in pd))
+    return _ret
 
-        return SensitiveNDArray(value     = array,
-                                distance  = self._distance,
-                                norm_type = "l1",
-                                parents   = [self])
 
-    @property
-    def values(self) -> SensitiveNDArray:
-        return self.to_numpy(copy=True)
+def _allInt(pd):
+    _ret = all((((lambda _m0: (((lambda s: True))(_m0.spec) if isinstance(_m0, int64) else ((lambda x: False))(_m0))))(d) for d in pd))
+    return _ret
 
-    def reveal(self,
-               *,
-               eps   : floating | None = None,
-               delta : floating | None = None,
-               rho   : floating | None = None,
-               scale : floating | None = None,
-               mech  : str             = "laplace",
-               ) -> _pd.DataFrame:
-        if mech == "laplace":
-            from ..mechanism import laplace_mechanism
-            return laplace_mechanism(self,
-                                     eps   = float(eps)   if eps   is not None else None,
-                                     scale = float(scale) if scale is not None else None)
-        elif mech == "gaussian":
-            from ..mechanism import gaussian_mechanism
-            return gaussian_mechanism(self,
-                                      eps   = float(eps)   if eps   is not None else None,
-                                      delta = float(delta) if delta is not None else None,
-                                      rho   = float(rho)   if rho   is not None else None,
-                                      scale = float(scale) if scale is not None else None)
-        else:
-            raise ValueError(f"Unknown DP mechanism: '{mech}'")
+
+def _int64Linf(pd):
+    _ret = max(([0] + [_int64ColumnLinf(_x) for _x in pd]))
+    return _ret
+
+
+def _int64ColumnLinf(d):
+    match _intMaxAbs_q(d):
+        case some(C):
+            _ret = min(C, (2 ** 63))
+        case none():
+            _ret = (2 ** 63)
+    return _ret
+
+
+def _intMaxAbs_q(x):
+    match x:
+        case int64(IntRange(d)):
+            _ret = _maxAbs_q(d)
+        case x_2:
+            _ret = none()
+    return _ret
+
+
+def _capDataFrameMaxRecords(maxRecords, k):
+    match maxRecords:
+        case none():
+            _ret = some(k)
+        case some(N):
+            _ret = some((N if (N <= k) else k))
+    return _ret
+
+
+def _colNameToIndex(columns, name):
+    _ret = next((some(_i) for _i, _x in enumerate(columns) if (_x == name)), none())
+    return _ret
+
+
+def _columnDomainAt(pd, j):
+    match (some(pd[j]) if ((0 <= j) and (j < len(pd))) else none()):
+        case some(d):
+            _ret = d
+        case none():
+            _ret = int64(IntAny())
+    return _ret
+
+
+def _headByUserOutputMaxFreq(n, x):
+    match x:
+        case none():
+            _ret = n
+        case some(m):
+            _ret = min(n, m)
+    return _ret
+
+
+def _perColumnMaxAbs_q(i, pd):
+    _mapm_out = []
+    _ret = (some(_mapm_out) if all((((_mapm_result := (_intMaxAbs_q((pd[j] if ((0 <= j) and (j < len(pd))) else None)) if ((0 <= j) and (j < len(pd))) else none())), ((_mapm_out.append(_mapm_result.payload) is None) if isinstance(_mapm_result, some) else False))[-1] for j in [j for j in list(range(len(pd))) if (j != i)])) else none())
+    return _ret
+
+
+def _perColumnMaxAbsAll_q(pd):
+    _mapm_out = []
+    _ret = (some(_mapm_out) if all((((_mapm_result := (_intMaxAbs_q((pd[j] if ((0 <= j) and (j < len(pd))) else None)) if ((0 <= j) and (j < len(pd))) else none())), ((_mapm_out.append(_mapm_result.payload) is None) if isinstance(_mapm_result, some) else False))[-1] for j in list(range(len(pd))))) else none())
+    return _ret
+
+
+def _selectColumnsDomain(cols, pd):
+    _ret = [_columnDomainAt(pd, _x) for _x in cols]
+    return _ret
+
+
+def _selectedKeyPosition(cols, key):
+    _ret = next((some(_i) for _i, _x in enumerate(cols) if (_x == key)), none())
+    return _ret
+
+
+def _uniqueColNameToIndex(columns, name):
+    if (list(columns).count(name) == 1):
+        _ret = _colNameToIndex(columns, name)
+    else:
+        _ret = none()
+    return _ret
+
+
+def _userColSeriesBound(key, maxFreq, dfBound, i):
+    if (i == key):
+        _ret = some(dfBound)
+    else:
+        match maxFreq:
+            case none():
+                _ret = none()
+            case some(m):
+                _ret = some((m * dfBound))
+    return _ret
+
+
+def _userColSeriesUnit(key, maxFreq, i):
+    if (i == key):
+        _ret = series_user(maxFreq)
+    else:
+        _ret = row()
+    return _ret

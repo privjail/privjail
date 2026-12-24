@@ -1,0 +1,215 @@
+# Copyright 2026 TOYOTA MOTOR CORPORATION.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from __future__ import annotations
+
+import math
+from typing import Any, Sequence
+
+import egrpc
+import numpy as np
+
+from ..accountant import Accountant, assign_accountant, init_accountant, post_rule_inherit_accountant
+from ..pandas.aggregate import (
+    AggBound,
+    aggScalarDyadic,
+    aggScalarFloat64,
+    aggScalarNat,
+    flat,
+)
+from ..runtime import (
+    DomainMismatchError,
+    DomainUnboundedError,
+    ShapeMismatchError,
+    error,
+    none,
+    ok,
+    some,
+)
+from ..runtime import eval_context as _pj_eval_context
+from ..scalar import PrivFloat
+from .domain import ndDomainFloat64, ndDomainInt64, ndDomainUInt64
+
+NDArrayDomain = ndDomainInt64 | ndDomainFloat64 | ndDomainUInt64
+_INT64_MAX = (1 << 63) - 1
+_PUBLIC_RESIDUAL_MAX_SCALE_K = 20
+
+
+def _linf_bound_from_single_int64_domain(domain: Sequence[Any]) -> int:
+    match list(domain):
+        case [ndDomainInt64(some(linf), _l1, _l2)]:
+            return int(linf)
+        case [ndDomainInt64(none(), _l1, _l2)]:
+            raise DomainUnboundedError("x - public requires an int64 linf domain bound")
+        case [ndDomainInt64(_linf, _l1, _l2)]:
+            raise DomainUnboundedError("x - public requires an int64 linf domain bound")
+        case [_]:
+            raise DomainMismatchError("x - public requires a flat int64 aggregate")
+        case _:
+            raise DomainMismatchError("x - public requires a single flat aggregate domain")
+
+
+def _broadcast_public_residual(public: object, shape: Sequence[int]) -> np.ndarray[Any, Any]:
+    shape_tuple = tuple(int(dim) for dim in shape)
+    try:
+        arr = np.broadcast_to(np.asarray(public, dtype=np.float64), shape_tuple)
+    except ValueError as exc:
+        raise ValueError("public residual shape does not match the private aggregate shape") from exc
+    arr = np.asarray(arr, dtype=np.float64).reshape(-1)
+    if not bool(np.isfinite(arr).all()):
+        raise ValueError("public residual must be finite")
+    return arr
+
+
+def _quantize_public_residual(
+    public: object,
+    *,
+    shape: Sequence[int],
+    private_linf: int,
+) -> tuple[list[int], int, int]:
+    """Quantize a public residual vector for the verified fixed-point rule."""
+
+    arr = _broadcast_public_residual(public, shape)
+    private_linf = int(private_linf)
+    for k in range(_PUBLIC_RESIDUAL_MAX_SCALE_K, -1, -1):
+        scale = 1 << k
+        scaled = np.rint(arr * float(scale))
+        if not bool(np.isfinite(scaled).all()):
+            continue
+        estimate = [int(v) for v in scaled]
+        public_linf = max((abs(v) for v in estimate), default=0)
+        if scale * private_linf + public_linf <= _INT64_MAX:
+            return estimate, k, public_linf
+    raise OverflowError("public residual is too large for the verified int64 rule")
+
+
+@egrpc.remoteclass
+class PrivAggNDArray:
+    # Verified methods generated from Lean are inserted here by
+    # privjail-lean/extract_privjail_python.lean.
+    # @privjail: def_property "shape" aggNDArrayShapeRule egrpc
+    # @privjail: def_property "layout" aggNDArrayLayoutRule egrpc
+    # @privjail: def_property "domain" aggNDArrayDomainRule egrpc
+    # @privjail: def_property "bound" aggNDArrayBoundRule egrpc
+    # @privjail: def_method "_descale_int64_to_float64" descaleInt64ToFloat64AggNDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_reshape_verified" reshapeInt64AggNDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_sub_scaled_public" subScaledPublicAggNDArrayRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_l1_norm_int64" l1NormInt64AggNDArrayRule egrpc hook=post_rule_inherit_accountant
+
+    def __init__(
+        self,
+        value: np.ndarray[Any, Any],
+        shape: Sequence[int],
+        layout: flat | type[flat],
+        domain: Sequence[Any],
+        bound: Sequence[AggBound],
+        *,
+        accountant: Accountant[Any] | None = None,
+    ) -> None:
+        if not isinstance(value, np.ndarray):
+            raise TypeError("PrivAggNDArray raw value must be an np.ndarray")
+        if layout is flat:
+            layout = flat()
+        if not isinstance(layout, flat):
+            raise TypeError("PrivAggNDArray.layout must be flat()")
+        value.setflags(write=False)
+        self._value = value
+        self._shape = [int(n) for n in shape]
+        self._layout = layout
+        self._domain = list(domain)
+        self._bound = list(bound)
+        init_accountant(self, accountant)
+
+    @egrpc.property
+    def accountant(self) -> Accountant[Any]:
+        return self._accountant
+
+    @accountant.setter
+    def accountant(self, accountant: Accountant[Any]) -> None:
+        assign_accountant(self, accountant)
+
+    @property
+    def dtype(self) -> np.dtype[Any]:
+        return self._value.dtype
+
+    def reshape(self, *shape: object) -> "PrivAggNDArray":
+        if len(shape) == 1 and isinstance(shape[0], (list, tuple)):
+            raw_shape = shape[0]
+        else:
+            raw_shape = shape
+        new_shape = [int(dim) for dim in raw_shape]
+        if any(dim < 0 for dim in new_shape):
+            raise ValueError("PrivAggNDArray.reshape requires explicit nonnegative dimensions")
+        return self._reshape_verified(new_shape)
+
+    def flatten(self) -> "PrivAggNDArray":
+        return self.reshape(math.prod(int(dim) for dim in self.shape))
+
+    def __sub__(self, other: object) -> "PrivAggNDArray":
+        if isinstance(other, PrivAggNDArray):
+            return NotImplemented
+        shape = self.shape
+        private_linf = _linf_bound_from_single_int64_domain(self.domain)
+        estimate, k, public_linf = _quantize_public_residual(
+            other,
+            shape=shape,
+            private_linf=private_linf,
+        )
+        return self._sub_scaled_public(estimate, k, public_linf)
+
+    def __rsub__(self, other: object) -> object:
+        if isinstance(other, PrivAggNDArray):
+            return NotImplemented
+        return NotImplemented
+
+    def __getitem__(self, key: object) -> object:
+        from .array import PrivNDArray, _gather_public_float
+
+        if not isinstance(key, PrivNDArray):
+            raise TypeError("PrivAggNDArray indexing currently requires PrivNDArray labels")
+        if len(self.shape) < 1 or self.shape[0] <= 0:
+            raise ValueError("PrivAggNDArray gather requires a nonempty public table")
+        if not isinstance(key.domain, ndDomainUInt64):
+            raise DomainMismatchError("PrivAggNDArray labels must be explicit uint64 PrivNDArray")
+        linf = key.domain.linf
+        if not isinstance(linf, some):
+            raise DomainUnboundedError("PrivAggNDArray labels require a finite uint64 linf bound")
+        if int(linf.payload) + 1 > int(self.shape[0]):
+            raise DomainMismatchError("PrivAggNDArray labels may exceed the public table rows")
+        raw_table = _lift_agg_to_public_float(self)
+        return _gather_public_float(raw_table, key)
+
+    def reveal(
+        self,
+        *,
+        eps: float | None = None,
+        delta: float | None = None,
+        rho: float | None = None,
+        scale: float | None = None,
+        mech: str = "gaussian",
+    ) -> np.ndarray[Any, Any]:
+        from ..mechanism import _reveal_priv_agg_ndarray
+
+        return _reveal_priv_agg_ndarray(
+            self,
+            eps=eps,
+            delta=delta,
+            rho=rho,
+            scale=scale,
+            mech=mech,
+        )
+
+
+# @privjail: def_function "_lift_public_float_to_agg" publicFloat64NDArrayToZeroBoundAggNDArrayRule egrpc
+# @privjail: def_function "_lift_agg_to_public_float" zeroBoundAggNDArrayToPublicFloat64NDArrayRule egrpc

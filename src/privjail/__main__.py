@@ -17,6 +17,7 @@ from typing import Sequence
 import argparse
 
 from . import serve as start_server, proto_file_content
+from .dataset_registry import configure_dataset_registry
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -41,6 +42,23 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         help="Port number to listen on.",
     )
+    serve_parser.add_argument(
+        "--datasets",
+        default=None,
+        help=(
+            "Owner-controlled datasets.json. Without it, all private dataset "
+            "load requests are denied."
+        ),
+    )
+    serve_parser.add_argument(
+        "--ledger",
+        default=None,
+        help=(
+            "Optional owner-controlled SQLite budget ledger. If omitted, no "
+            "SQLite state is created and budgets are enforced only for the "
+            "current server process lifetime."
+        ),
+    )
     serve_parser.set_defaults(func=_handle_serve)
 
     proto_parser = subparsers.add_parser(
@@ -52,6 +70,7 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 def _handle_serve(args: argparse.Namespace) -> None:
+    configure_dataset_registry(args.datasets, args.ledger)
     try:
         start_server(args.port, host=args.host)
     except KeyboardInterrupt:
