@@ -76,6 +76,24 @@ launches the server over ssh on a gateway that decrypts the data inside a
 TDX VM (see `privjail-admin`). In every mode, `privjail.json` in `R`
 decides what can be loaded.
 
+## JAX (experimental, unverified)
+
+`privjail.jax` runs JAX computations, including `jax.jit`-compiled
+training steps, on private arrays, e.g. for DP-SGD
+([`examples/dpsgd_jax.py`](examples/dpsgd_jax.py)):
+
+```sh
+uv run python examples/download_dataset_mnist.py
+uv run python examples/dpsgd_jax.py
+```
+
+Its sensitivity tracking is **not formally verified**: the rules for JAX
+primitives are hand-written Python, unlike the NumPy/Pandas rules extracted
+from the Lean formalization. Private data enters it only through
+`privjail.jax.asarray()`, which converts a verified `PrivNDArray`;
+`privjail.clip_norm`, `normalize`, `sample` and `gaussian_mechanism` also
+accept JAX values.
+
 ## Development
 
 Install the root environment from the committed lock file:

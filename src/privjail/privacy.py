@@ -115,17 +115,28 @@ def _dp_context(prisoners       : P | Sequence[P],
     if remote_connected():
         from .pandas.dataframe import PrivDataFrame
 
+        from .jax.array import PrivArray as JaxPrivArray
+
         accountant_type_lower = accountant_type.lower()
+        rdp_enter: Any = _rdp_enter_tuple_impl
+        zcdp_enter: Any
+        exit_context: Any
         if all(isinstance(term, PrivDataFrame) for term in prisoner_list):
             zcdp_enter = _zcdp_enter_dataframe_tuple_impl
             exit_context = _accountant_exit_dataframe_tuple_impl
+        elif all(isinstance(term, JaxPrivArray) for term in prisoner_list):
+            from .jax import privacy as jax_privacy
+
+            rdp_enter = jax_privacy.rdp_enter_impl
+            zcdp_enter = jax_privacy.zcdp_enter_impl
+            exit_context = jax_privacy.exit_impl
         else:
             zcdp_enter = _zcdp_enter_tuple_impl
             exit_context = _rdp_exit_impl
 
         if accountant_type_lower == "rdp" and isinstance(budget_limit, tuple):
             eps, limit_delta = budget_limit
-            old_remote = _rdp_enter_tuple_impl(
+            old_remote = rdp_enter(
                 tuple(prisoner_list),
                 [float(a) for a in (alpha or [])],
                 float(eps),

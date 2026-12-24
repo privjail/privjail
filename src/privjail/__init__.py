@@ -96,12 +96,12 @@ from .pandas import (
     flat,
 )
 from .unit import row, series_user, user
-from .privacy import RDP, approxDP, pureDP, sample, zCDP
+from .privacy import RDP, approxDP, pureDP, zCDP, sample as _sample
 from .mechanism import (
     argmax,
     argmin,
     exponential_mechanism,
-    gaussian_mechanism,
+    gaussian_mechanism as _gaussian_mechanism,
     laplace_mechanism,
 )
 from . import extra
@@ -110,7 +110,17 @@ from .pandas import functions as _pandas_functions  # noqa: F401
 from .pandas.io import read_csv as _pandas_read_csv  # noqa: F401
 
 
+from . import jax
+from .jax import SensitiveDimInt
+from .util import DPError
+
+
+# The functions below also accept values of the experimental (unverified)
+# JAX backend and dispatch them to privjail.jax.
+
 def clip_norm(arr, bound, ord: int = 2):  # noqa: A002, ANN001, ANN201
+    if not isinstance(arr, PrivNDArray):
+        return jax.clip_norm(arr, bound, ord)
     if ord == 2:
         return arr._l2_clip(bound)
     if ord == 1:
@@ -119,9 +129,26 @@ def clip_norm(arr, bound, ord: int = 2):  # noqa: A002, ANN001, ANN201
 
 
 def normalize(arr, ord: int = 2):  # noqa: ANN001, ANN201
+    if not isinstance(arr, PrivNDArray):
+        return jax.normalize(arr, ord)
     return arr.normalize(ord=ord)
 
+
+def sample(*arrays, q: float, method: str = "poisson"):  # noqa: ANN002, ANN201
+    if arrays and all(isinstance(array, jax.PrivArray) for array in arrays):
+        return jax.sample(*arrays, q=q, method=method)
+    return _sample(*arrays, q=q, method=method)
+
+
+def gaussian_mechanism(value, *, sensitivity=None, accountant=None, **params):  # noqa: ANN001, ANN003, ANN201
+    if sensitivity is None and accountant is None:
+        return jax.gaussian_mechanism(value, **params)
+    return _gaussian_mechanism(value, sensitivity=sensitivity, accountant=accountant, **params)
+
 __all__ = [
+    "DPError",
+    "SensitiveDimInt",
+    "jax",
     "LaunchError",
     "Session",
     "connect_session",

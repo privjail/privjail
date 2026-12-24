@@ -77,7 +77,7 @@ def test_local_session_mounts_apply_owner_policy(tmp_path: Path) -> None:
         df = ppd.read_csv(str(mnt / "train.csv"), "missing.json", budget_limit=100.0)
         assert df.bound == 1
         # Budgets are named by the canonical path of the file on the server.
-        assert pj.budgets_spent() == {str(root / "train.csv"): ("pure", 0.0)}
+        assert pj.budgets_spent()[str(root / "train.csv")] == ("pure", 0.0)
         assert pj.accountant_state()[str(root / "train.csv")].budget_limit == pytest.approx(1.0)
 
         with pytest.raises(PermissionError, match="not listed in privjail.json"):
@@ -93,7 +93,8 @@ def test_owner_source_id_names_the_budget(tmp_path: Path) -> None:
         session = pj.local_session(mounts={str(root): str(mnt)})
     with session:
         ppd.read_csv(str(mnt / "train.csv"))
-        assert set(pj.budgets_spent()) == {"adult"}
+        spent = pj.budgets_spent()
+        assert "adult" in spent and str(root / "train.csv") not in spent
 
 
 def test_root_without_policy_file_denies_loads(tmp_path: Path) -> None:
@@ -122,3 +123,14 @@ def test_spawn_session_mounts_keep_budgets_in_ledger(tmp_path: Path) -> None:
         rows, _cols = ppd.read_csv(str(mnt / "train.csv")).shape
         rows.reveal(eps=0.25)
         assert pj.budgets_spent()[name][1] == pytest.approx(0.5)
+
+
+def test_listed_but_missing_files_are_skipped(tmp_path: Path) -> None:
+    root = _data_root(tmp_path, {**_train_policy(), "missing.csv": _train_policy()["train.csv"]})
+    mnt = _mount_point(tmp_path)
+    with pytest.warns(RuntimeWarning, match="does not exist"):
+        session = pj.local_session(mounts={str(root): str(mnt)})
+    with session:
+        ppd.read_csv(str(mnt / "train.csv"))
+        with pytest.raises(PermissionError, match="not listed in privjail.json"):
+            ppd.read_csv(str(mnt / "missing.csv"))

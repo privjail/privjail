@@ -394,6 +394,13 @@ class DatasetRegistry:
                 raise DatasetPolicyError("accountant must be 'pure' or 'approx'")
 
             schema_rel = _relative_policy_path(raw["schema"], "dataset schema")
+            if not (base / rel_path).exists():
+                warnings.warn(
+                    f"{name} is listed in {POLICY_FILE} but does not exist; it cannot be loaded",
+                    RuntimeWarning,
+                    stacklevel=3,
+                )
+                continue
             data_path = (base / rel_path).resolve(strict=True)
             schema_path = (base / schema_rel).resolve(strict=True)
             if not data_path.is_file() or not schema_path.is_file():

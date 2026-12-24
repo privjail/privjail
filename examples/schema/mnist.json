@@ -1,0 +1,25 @@
+{
+    "x": {
+        "dtype": "uint8",
+        "shape": [null, 28, 28],
+        "value_range": [0, 255],
+        "maxRecords": 60000,
+        "bound": 1,
+        "alignment_signature": "a1"
+    },
+    "y": {
+        "dtype": "uint8",
+        "shape": [null],
+        "value_range": [
+            0,
+            9
+        ],
+        "maxRecords": 60000,
+        "bound": 1,
+        "alignment_signature": "a1"
+    },
+    "n": {
+        "dtype": "int64",
+        "public": true
+    }
+}

@@ -5,7 +5,20 @@
       "schema": "schema/adult.json",
       "source_id": "example-adult-train",
       "accountant": "approx",
-      "budget_limit": [100.0, 0.000001]
+      "budget_limit": [
+        100.0,
+        1e-06
+      ]
+    },
+    "data/mnist/train.npz": {
+      "kind": "ndarray",
+      "schema": "schema/mnist.json",
+      "source_id": "example-mnist-train",
+      "accountant": "approx",
+      "budget_limit": [
+        10.0,
+        0.0001
+      ]
     }
   }
 }
