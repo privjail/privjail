@@ -56,8 +56,15 @@ class AccountantState:
             child._format(lines, next_prefix, index == len(self.children) - 1, is_root=False)
 
 def get_all_root_accountants() -> dict[str, Accountant[Any]]:
-    return {acc._root_name: acc for acc in Accountant.accountant_registry
-            if acc._parent is None and acc._root_name}
+    roots = {acc._root_name: acc for acc in Accountant.accountant_registry
+             if acc._parent is None and acc._root_name
+             and not acc._owner_controlled_root}
+    # Strong, owner-controlled source roots override diagnostic WeakSet
+    # entries and refresh from SQLite before reporting authoritative state.
+    roots.update(Accountant.authoritative_root_registry)
+    for acc in Accountant.authoritative_root_registry.values():
+        acc.refresh_root_budget_spent()
+    return roots
 
 @egrpc.function
 def accountant_state() -> dict[str, AccountantState]:

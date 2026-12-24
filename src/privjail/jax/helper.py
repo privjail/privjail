@@ -24,9 +24,10 @@ import jax
 import jax.extend.core as jax_core
 import jax.numpy as jnp
 
-from ..alignment import assert_privacy_axis, new_alignment_signature
-from ..realexpr import RealExpr
-from ..util import DPError, _secure_poisson_mask
+from .alignment import assert_privacy_axis, new_alignment_signature
+from .realexpr import RealExpr
+from ..util import DPError
+from .util import _secure_poisson_mask
 from .array import PrivArray
 from .domain import ArrayDomain
 from .util import assert_same_distance_and_accountant, require_static

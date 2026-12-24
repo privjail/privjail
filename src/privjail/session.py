@@ -29,9 +29,9 @@ mounts={R: L} means the same in local, spawn and gateway sessions, in the
 order of `mount R L`: directory R where the data server runs (this machine,
 or the gateway) appears to privjail's file-reading functions as the local
 directory L. L must be an existing empty directory (relative to the current
-directory); only files under the mount points can be read. ["R"] is short
-for {R: basename(R)}. Without mounts, paths are used as given. See
-privjail.datapath.
+directory); only the files listed in the data owner's privjail.json in R can
+be read, with the schema and budget given there. ["R"] is short for
+{R: basename(R)}. See privjail.datapath and privjail.dataset_registry.
 
 All four return a Session, usable as a context manager (or via explicit
 .close()) with the same shape regardless of mode -- what close() actually
@@ -49,17 +49,23 @@ import threading
 import time
 from typing import Callable, Mapping, Optional, Sequence
 
+import egrpc
 from egrpc import connect as _egrpc_connect, disconnect as _egrpc_disconnect
 
-from .datapath import check_mount_points, set_client_mounts, set_roots
+from .datapath import check_mount_points, set_client_mounts
+from .dataset_registry import configure_dataset_registry
 from .dirspec import default_name, path_error
-from .helper import shutdown_remote_server
 
 _SERVER_STARTED_RE = re.compile(r"Server started on port (\d+) \(pid = (\d+)\)")
 
 
 class LaunchError(Exception):
     pass
+
+
+@egrpc.function
+def shutdown_remote_server() -> None:
+    egrpc.shutdown_server()
 
 
 class Session:
@@ -118,15 +124,17 @@ def _with_mounts(session_close: Callable[[], None], mounts: list[tuple[str, str]
     return close
 
 
-def local_session(mounts: MountsArg = None) -> Session:
+def local_session(mounts: MountsArg = None, ledger: Optional[str] = None) -> Session:
     """Mode 1: no server; everything runs in-process. With mounts (of local
-    directories), the same mount rules as the other modes apply in-process.
-    close() only drops the mounts."""
+    directories), the same mount rules as the other modes apply in-process,
+    with budgets kept in `ledger` if given. close() only drops the mounts."""
     pairs = [(m, _local_dir(b)) for m, b in _mount_pairs(mounts)]
-    set_roots({r: (r, r) for _, r in pairs} if mounts is not None else None)
+    if mounts is not None:
+        configure_dataset_registry({r: (r, r) for _, r in pairs}, ledger)
 
     def _close() -> None:
-        set_roots(None)
+        if mounts is not None:
+            configure_dataset_registry(None)
     return Session(port=None, close_fn=_with_mounts(_close, pairs if mounts is not None else None))
 
 
@@ -185,15 +193,18 @@ def _shutdown_and_disconnect() -> None:
         _egrpc_disconnect()
 
 
-def spawn_session(port: int = 0, timeout: float = 10.0, mounts: MountsArg = None) -> Session:
+def spawn_session(port: int = 0, timeout: float = 10.0, mounts: MountsArg = None,
+                  ledger: Optional[str] = None) -> Session:
     """Mode 3a: launch a dataserver as a local subprocess and connect to
     it. close() asks it to shut down over RPC and disconnects, falling
     back to killing the subprocess if it doesn't exit promptly. mounts are
-    of local directories, as in the other modes."""
+    of local directories, as in the other modes; budgets are kept in
+    `ledger` if given."""
     pairs = [(m, _local_dir(b)) for m, b in _mount_pairs(mounts)]
     proc = subprocess.Popen(
         [sys.executable, "-m", "privjail.server.dataserver", str(port),
-         *[x for r in sorted({r for _, r in pairs}) for x in ("--root", r, r, r)]],
+         *[x for r in sorted({r for _, r in pairs}) for x in ("--root", r, r, r)],
+         *(["--ledger", os.path.abspath(os.path.expanduser(ledger))] if ledger is not None else [])],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,

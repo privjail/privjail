@@ -79,8 +79,9 @@ def read_idx_labels_gz(path: Path) -> np.ndarray:
 
 def main() -> None:
     p = argparse.ArgumentParser(description="Download MNIST and save train/test as NumPy arrays.")
-    p.add_argument("--raw-dir", type=Path, default=Path("data/mnist/raw"))
-    p.add_argument("--out-dir", type=Path, default=Path("data/mnist"))
+    data_dir = Path(__file__).resolve().parent / "data/mnist"
+    p.add_argument("--raw-dir", type=Path, default=data_dir / "raw")
+    p.add_argument("--out-dir", type=Path, default=data_dir)
     args = p.parse_args()
 
     paths = ensure_mnist_gz(args.raw_dir)

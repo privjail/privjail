@@ -20,7 +20,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 
-from ..array_base import SensitiveDimInt
+from .array_base import SensitiveDimInt
 from ..util import DPError
 from .array import PrivArray
 from .primitives import conv_general_dilated as _trusted_conv_general_dilated

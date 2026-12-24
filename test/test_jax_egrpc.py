@@ -56,14 +56,29 @@ def test_jitted_dp_sgd_step_over_egrpc(tmp_path: Path) -> None:
     schema_path = tmp_path / "private.json"
     np.savez(
         data_path,
-        x=np.arange(12, dtype=np.float32).reshape(4, 3) / 12.0,
-        y=np.asarray([0.0, 0.5, 1.0, 1.5], dtype=np.float32),
+        x=np.arange(12, dtype=np.float64).reshape(4, 3) / 12.0,
+        y=np.asarray([0.0, 0.5, 1.0, 1.5], dtype=np.float64),
     )
+    record = {"maxRecords": 4, "bound": 1, "alignment_signature": "records"}
     schema_path.write_text(
         json.dumps(
             {
-                "x": {"alignment_signature": "records"},
-                "y": {"alignment_signature": "records"},
+                "x": {**record, "dtype": "float64", "shape": [None, 3], "finite": True, "linf": 1.0},
+                "y": {**record, "dtype": "float64", "shape": [None], "finite": True, "linf": 2.0},
+            }
+        )
+    )
+    (tmp_path / "privjail.json").write_text(
+        json.dumps(
+            {
+                "datasets": {
+                    "private.npz": {
+                        "kind": "ndarray",
+                        "schema": "private.json",
+                        "accountant": "approx",
+                        "budget_limit": [100.0, 1e-3],
+                    }
+                }
             }
         )
     )
@@ -78,6 +93,8 @@ def test_jitted_dp_sgd_step_over_egrpc(tmp_path: Path) -> None:
             "serve",
             "127.0.0.1",
             str(port),
+            "--root",
+            str(tmp_path),
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -159,7 +176,7 @@ def test_jitted_dp_sgd_step_over_egrpc(tmp_path: Path) -> None:
             private_x,
             private_y,
             clip_bound=1.0,
-            noise_multiplier=2.0,
+            noise_multiplier=6.0,
             expected_batch_size=4.0,
             learning_rate=0.1,
             delta=1e-5,

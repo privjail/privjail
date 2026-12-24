@@ -1,4 +1,4 @@
-# Copyright 2025 TOYOTA MOTOR CORPORATION.
+# Copyright 2026 TOYOTA MOTOR CORPORATION.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -13,797 +13,2370 @@
 # limitations under the License.
 
 from __future__ import annotations
-from typing import TypeVar, Any, Generic, Sequence, Iterator
-import warnings
-import copy
-import functools
+
+import builtins
 import math
+from numbers import Integral, Real
+from typing import Any
 
-import numpy as _np
-import pandas as _pd
 import egrpc
+import numpy as np
+import pandas as pd
 
-from ..util import DPError, ElementType, floating, is_floating, is_integer, is_realnum, realnum
-from ..array_base import PrivArrayBase
-from ..alignment import assert_privacy_axis
-from ..prisoner import Prisoner, SensitiveInt, SensitiveFloat
-from ..realexpr import RealExpr, _max as dmax
-from ..accountants import Accountant
-from ..numpy import PrivNDArray, SensitiveNDArray, NDArrayDomain
-from .domain import Domain, BoolDomain, RealDomain, CategoryDomain, sum_sensitivity
+import privjail.runtime as privjail
 
-T = TypeVar("T")
+from ..accountant import Accountant, assign_accountant, init_accountant, post_rule_inherit_accountant
+from ..runtime import (
+    AlignmentMismatchError,
+    DomainMismatchError,
+    DomainUnboundedError,
+    error,
+    none,
+    ok,
+    some,
+)
+from ..scalar import PrivInt
+from ..unit import row, series_user
+from .aggregate import AggBound, PrivAggSeries, aggScalarNat, flat
+from .domain import (
+    BoolCategorical,
+    FloatCategorical,
+    FloatRange,
+    IntAny,
+    IntCategorical,
+    IntRange,
+    StringCategorical,
+    ValueDomain,
+    bool,
+    float64,
+    floatInterval,
+    int64,
+    interval,
+    nullableBool,
+    nullableFloat64,
+    nullableInt64,
+    nullableString,
+    nullableUInt64,
+    public_domain_view,
+    string,
+    uint64,
+)
 
-# to avoid TypeError: type 'Series' is not subscriptable
-# class PrivSeries(PrivArrayBase[_pd.Series[T]]):
+
+def _check_nonnegative_int(name: str, value: int) -> None:
+    if not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a nonnegative int")
+
+
+def _normalize_optional_int(name: str, value: int | none | some[int] | None) -> none | some[int]:
+    if isinstance(value, some):
+        _check_nonnegative_int(name, value.payload)
+        return value
+    if isinstance(value, none):
+        return value
+    if value is None:
+        return none()
+    _check_nonnegative_int(name, value)
+    return some(value)
+
+
 @egrpc.remoteclass
-class PrivSeries(Generic[T], PrivArrayBase[_pd.Series]):
-    """Private Series.
+class PrivSeries:
+    # Verified methods generated from Lean are inserted here by
+    # privjail-lean/extract_privjail_python.lean.
 
-    Each value in this series object should have a one-to-one relationship with an individual (event-/row-/item-level DP).
-    Therefore, the number of values is treated as a sensitive value.
-    """
-    _domain        : Domain
-    _is_user_key   : bool
-    _user_max_freq : RealExpr
-
-    def __init__(self,
-                 data           : Any,
-                 domain         : Domain,
-                 distance       : RealExpr,
-                 is_user_key    : bool                         = False,
-                 user_max_freq  : RealExpr                     = RealExpr.INF,
-                 *,
-                 parents        : Sequence[PrivArrayBase[Any]] = [],
-                 accountant     : Accountant[Any] | None       = None,
-                 keep_alignment : bool                         = False,
-                 ):
-        self._domain = domain
-        self._is_user_key = is_user_key
-        self._user_max_freq = user_max_freq
-        ser = _pd.Series(data)
-        super().__init__(value          = ser,
-                         distance       = distance,
-                         privacy_axis   = 0,
-                         parents        = parents,
-                         accountant     = accountant,
-                         keep_alignment = keep_alignment)
-
-    def _is_eldp(self) -> bool:
-        return not self._is_user_key
-
-    def _is_uldp(self) -> bool:
-        return self._is_user_key
-
-    def _assert_not_uldp(self) -> None:
-        if self._is_uldp():
-            raise DPError("This operation is not permitted for user Series.")
-
-    def _eldp_distance(self) -> RealExpr:
-        if self._is_eldp():
-            return self._distance
-        else:
-            return self._distance * self._user_max_freq
-
-    def _get_dummy_ser(self, n_rows: int = 3) -> _pd.Series[str]:
-        index = list(range(n_rows)) + ['...']
-        dummy_data = ['***' for _ in range(n_rows)] + ['...']
-        # TODO: dtype becomes 'object'
-        return _pd.Series(dummy_data, index=index, name=self.name)
-
-    def __str__(self) -> str:
-        with _pd.option_context('display.show_dimensions', False):
-            return self._get_dummy_ser().__str__().replace("dtype: object", f"dtype: {self.domain.dtype}")
-
-    def __repr__(self) -> str:
-        with _pd.option_context('display.show_dimensions', False):
-            return self._get_dummy_ser().__repr__().replace("dtype: object", f"dtype: {self.domain.dtype}")
-
-    def __len__(self) -> int:
-        # We cannot return Prisoner() here because len() must be an integer value
-        raise DPError("len(ser) is not supported. Use ser.shape[0] or ser.size instead.")
-
-    @egrpc.multimethod
-    def __getitem__(self, key: PrivSeries[bool]) -> PrivSeries[T]:
-        assert_privacy_axis(self, key)
-        return PrivSeries[T](data           = self._value.__getitem__(key._value),
-                             domain         = self.domain,
-                             distance       = self._distance,
-                             is_user_key    = self._is_user_key,
-                             user_max_freq  = self._user_max_freq,
-                             parents        = [self],
-                             keep_alignment = False)
-
-    @egrpc.multimethod
-    def __setitem__(self, key: PrivSeries[bool], value: ElementType) -> None:
-        assert_privacy_axis(self, key)
-        self._assert_not_uldp()
-        self._value[key._value] = value
-
-    @egrpc.multimethod
-    def __eq__(self, other: PrivSeries[ElementType]) -> PrivSeries[bool]:
-        assert_privacy_axis(self, other)
-        self._assert_not_uldp()
-        other._assert_not_uldp()
-        return PrivSeries[bool](data           = self._value == other._value,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self, other],
-                                keep_alignment = True)
-
-    @__eq__.register
-    def _(self, other: ElementType) -> PrivSeries[bool]:
-        self._assert_not_uldp()
-        return PrivSeries[bool](data           = self._value == other,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self],
-                                keep_alignment = True)
-
-    @egrpc.multimethod
-    def __ne__(self, other: PrivSeries[ElementType]) -> PrivSeries[bool]:
-        assert_privacy_axis(self, other)
-        self._assert_not_uldp()
-        other._assert_not_uldp()
-        return PrivSeries[bool](data           = self._value != other._value,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self, other],
-                                keep_alignment = True)
-
-    @__ne__.register
-    def _(self, other: ElementType) -> PrivSeries[bool]:
-        self._assert_not_uldp()
-        return PrivSeries[bool](data           = self._value != other,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self],
-                                keep_alignment = True)
-
-    @egrpc.multimethod
-    def __lt__(self, other: PrivSeries[ElementType]) -> PrivSeries[bool]: # type: ignore
-        assert_privacy_axis(self, other)
-        self._assert_not_uldp()
-        other._assert_not_uldp()
-        return PrivSeries[bool](data           = self._value < other._value,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self, other],
-                                keep_alignment = True)
-
-    @__lt__.register
-    def _(self, other: ElementType) -> PrivSeries[bool]:
-        self._assert_not_uldp()
-        return PrivSeries[bool](data           = self._value < other,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self],
-                                keep_alignment = True)
-
-    @egrpc.multimethod
-    def __le__(self, other: PrivSeries[ElementType]) -> PrivSeries[bool]: # type: ignore
-        assert_privacy_axis(self, other)
-        self._assert_not_uldp()
-        other._assert_not_uldp()
-        return PrivSeries[bool](data           = self._value <= other._value,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self, other],
-                                keep_alignment = True)
-
-    @__le__.register
-    def _(self, other: ElementType) -> PrivSeries[bool]:
-        self._assert_not_uldp()
-        return PrivSeries[bool](data           = self._value <= other,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self],
-                                keep_alignment = True)
-
-    @egrpc.multimethod
-    def __gt__(self, other: PrivSeries[ElementType]) -> PrivSeries[bool]: # type: ignore
-        assert_privacy_axis(self, other)
-        self._assert_not_uldp()
-        other._assert_not_uldp()
-        return PrivSeries[bool](data           = self._value > other._value,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self, other],
-                                keep_alignment = True)
-
-    @__gt__.register
-    def _(self, other: ElementType) -> PrivSeries[bool]:
-        self._assert_not_uldp()
-        return PrivSeries[bool](data           = self._value > other,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self],
-                                keep_alignment = True)
-
-    @egrpc.multimethod
-    def __ge__(self, other: PrivSeries[ElementType]) -> PrivSeries[bool]: # type: ignore
-        assert_privacy_axis(self, other)
-        self._assert_not_uldp()
-        other._assert_not_uldp()
-        return PrivSeries[bool](data           = self._value >= other._value,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self, other],
-                                keep_alignment = True)
-
-    @__ge__.register
-    def _(self, other: ElementType) -> PrivSeries[bool]:
-        self._assert_not_uldp()
-        return PrivSeries[bool](data           = self._value >= other,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self],
-                                keep_alignment = True)
-
-    @egrpc.multimethod
-    def __and__(self, other: PrivSeries[bool]) -> PrivSeries[bool]:
-        assert_privacy_axis(self, other)
-        self._assert_not_uldp()
-        other._assert_not_uldp()
-        return PrivSeries[bool](data           = self._value & other._value,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self, other],
-                                keep_alignment = True)
-
-    @__and__.register
-    def _(self, other: bool) -> PrivSeries[bool]:
-        self._assert_not_uldp()
-        return PrivSeries[bool](data           = self._value & other,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self],
-                                keep_alignment = True)
-
-    @egrpc.multimethod
-    def __rand__(self, other: PrivSeries[bool]) -> PrivSeries[bool]: # type: ignore
-        assert_privacy_axis(self, other)
-        self._assert_not_uldp()
-        other._assert_not_uldp()
-        return PrivSeries[bool](data           = other._value & self._value,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self, other],
-                                keep_alignment = True)
-
-    @__rand__.register
-    def _(self, other: bool) -> PrivSeries[bool]:
-        self._assert_not_uldp()
-        return PrivSeries[bool](data           = other & self._value,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self],
-                                keep_alignment = True)
-
-    @egrpc.multimethod
-    def __or__(self, other: PrivSeries[bool]) -> PrivSeries[bool]:
-        assert_privacy_axis(self, other)
-        self._assert_not_uldp()
-        other._assert_not_uldp()
-        return PrivSeries[bool](data           = self._value | other._value,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self, other],
-                                keep_alignment = True)
-
-    @__or__.register
-    def _(self, other: bool) -> PrivSeries[bool]:
-        self._assert_not_uldp()
-        return PrivSeries[bool](data           = self._value | other,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self],
-                                keep_alignment = True)
-
-    @egrpc.multimethod
-    def __ror__(self, other: PrivSeries[bool]) -> PrivSeries[bool]: # type: ignore
-        assert_privacy_axis(self, other)
-        self._assert_not_uldp()
-        other._assert_not_uldp()
-        return PrivSeries[bool](data           = other._value | self._value,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self, other],
-                                keep_alignment = True)
-
-    @__ror__.register
-    def _(self, other: bool) -> PrivSeries[bool]:
-        self._assert_not_uldp()
-        return PrivSeries[bool](data           = other | self._value,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self],
-                                keep_alignment = True)
-
-    @egrpc.multimethod
-    def __xor__(self, other: PrivSeries[bool]) -> PrivSeries[bool]:
-        assert_privacy_axis(self, other)
-        self._assert_not_uldp()
-        other._assert_not_uldp()
-        return PrivSeries[bool](data           = self._value ^ other._value,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self, other],
-                                keep_alignment = True)
-
-    @__xor__.register
-    def _(self, other: bool) -> PrivSeries[bool]:
-        self._assert_not_uldp()
-        return PrivSeries[bool](data           = self._value ^ other,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self],
-                                keep_alignment = True)
-
-    @egrpc.multimethod
-    def __rxor__(self, other: PrivSeries[bool]) -> PrivSeries[bool]: # type: ignore
-        assert_privacy_axis(self, other)
-        self._assert_not_uldp()
-        other._assert_not_uldp()
-        return PrivSeries[bool](data           = other._value ^ self._value,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self, other],
-                                keep_alignment = True)
-
-    @__rxor__.register
-    def _(self, other: bool) -> PrivSeries[bool]:
-        self._assert_not_uldp()
-        return PrivSeries[bool](data           = other ^ self._value,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self],
-                                keep_alignment = True)
-
-    @egrpc.method
-    def __invert__(self) -> PrivSeries[bool]:
-        self._assert_not_uldp()
-        return PrivSeries[bool](data           = ~self._value,
-                                domain         = BoolDomain(),
-                                distance       = self._distance,
-                                parents        = [self],
-                                keep_alignment = True)
-
+    # auto-generated from `PrivJail.seriesDomainRule` (template `@privjail: def_property`)
     @egrpc.property
-    def shape(self) -> tuple[SensitiveInt]:
-        nrows = SensitiveInt(value=self._value.shape[0], distance=self._eldp_distance(), parents=[self])
-        return (nrows,)
-
-    @egrpc.property
-    def size(self) -> SensitiveInt:
-        return SensitiveInt(value=self._value.size, distance=self._eldp_distance(), parents=[self])
-
-    # FIXME
-    @property
-    def dtype(self) -> Any:
-        return self._value.dtype
-
-    @egrpc.property
-    def name(self) -> ElementType | None:
-        return self._value.name  # type: ignore[return-value]
-
-    @egrpc.property
-    def domain(self) -> Domain:
+    def domain(self) -> ValueDomain:
         return self._domain
 
+    # auto-generated from `PrivJail.seriesAlignRule` (template `@privjail: def_property`)
     @egrpc.property
-    def is_user_key(self) -> bool:
-        return self._is_user_key
+    def align(self) -> int:
+        return self._align
 
+    # auto-generated from `PrivJail.seriesBoundRule` (template `@privjail: def_property`)
     @egrpc.property
-    def user_max_freq(self) -> int | None:
-        return int(self._user_max_freq.max()) if not self._user_max_freq.is_inf() else None
+    def bound(self) -> some[int] | none:
+        return self._bound
 
+    # auto-generated from `PrivJail.seriesMaxRecordsRule` (template `@privjail: def_property`)
+    @egrpc.property
+    def maxRecords(self) -> some[int] | none:
+        return self._maxRecords
+
+    # auto-generated from `PrivJail.seriesSizeRule` (template `@privjail: def_property`)
+    @egrpc.property
+    def size(self) -> PrivInt:
+        def __rule():
+            v = self
+            match _finiteBound(v):
+                case ok(B):
+                    return PrivInt(value=len(list(v._value.to_numpy(dtype=object, copy=False))), bound=B)
+                case error(e):
+                    raise e
+        return post_rule_inherit_accountant(__rule(), inputs=(self,), rule="PrivJail.seriesSizeRule", kind="property")
+
+    # auto-generated from `PrivJail.valueCountsSeriesRule` (template `@privjail: def_method`)
     @egrpc.method
-    def to_numpy(self, copy: bool | None = None) -> PrivNDArray:
-        self._assert_not_uldp()
+    def _value_counts(self) -> PrivAggSeries:
+        def __rule():
+            s = self
+            match s._maxRecords:
+                case none():
+                    raise DomainUnboundedError("valueCountsSeriesRule requires input.maxRecords to be set")
+                case some(N):
+                    if (N < (2 ** 63)):
+                        match s._domain:
+                            case int64(IntCategorical(cd)):
+                                _t1 = some([_x for _x in cd])
+                            case nullableInt64(IntCategorical(cd)):
+                                _t1 = some([_x for _x in cd])
+                            case uint64(IntCategorical(cd)):
+                                _t1 = some([_x for _x in cd])
+                            case nullableUInt64(IntCategorical(cd)):
+                                _t1 = some([_x for _x in cd])
+                            case bool(BoolCategorical(cd)):
+                                _t1 = some([_x for _x in cd])
+                            case nullableBool(BoolCategorical(cd)):
+                                _t1 = some([_x for _x in cd])
+                            case string(StringCategorical(cd)):
+                                _t1 = some([_x for _x in cd])
+                            case nullableString(StringCategorical(cd)):
+                                _t1 = some([_x for _x in cd])
+                            case float64(FloatCategorical(cd)):
+                                _t1 = some([_x for _x in cd])
+                            case nullableFloat64(FloatCategorical(cd)):
+                                _t1 = some([_x for _x in cd])
+                            case x:
+                                _t1 = none()
+                        match _t1:
+                            case none():
+                                raise DomainMismatchError("valueCountsSeriesRule requires a categorical domain")
+                            case some(targets):
+                                match _finiteBound(s):
+                                    case ok(B):
+                                        return PrivAggSeries(value=((observed := s._value.astype('object').value_counts(sort=False, dropna=False)), observed.reindex(targets, fill_value=0).astype('int64'))[-1], layout=flat(), domain=[int64(IntRange(interval(0, N)))], bound=[AggBound(l0=none(), l1=some(aggScalarNat(B)), linf=none(), l2=none())])
+                                    case error(e):
+                                        raise e
+                    else:
+                        raise ValueError("valueCountsSeriesRule requires maxRecords < 2^63 for Int64 fit")
+        return post_rule_inherit_accountant(__rule(), inputs=(self,), rule="PrivJail.valueCountsSeriesRule", kind="method")
 
-        if copy is None or not copy:
-            raise NotImplementedError("`copy` must be True in privjail to_numpy().")
+    # auto-generated from `PrivJail.sumInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def sum(self) -> PrivInt:
+        def __rule():
+            v = self
+            match (v._maxRecords, _intMaxAbs_q(v._domain), _finiteBound(v)):
+                case (some(N), some(C), ok(B)):
+                    if ((N * C) <= max(int(9223372036854775807), 0)):
+                        return PrivInt(value=int(v._value.sum()), bound=(B * C))
+                    else:
+                        raise ValueError("sumInt64SeriesRule: N * C exceeds Int64 fast-path range")
+                case (x, x_2, error(e)):
+                    raise e
+                case (x, x_2, x_3):
+                    raise DomainUnboundedError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self,), rule="PrivJail.sumInt64SeriesRule", kind="method")
 
-        if not isinstance(self.domain, RealDomain):
-            raise DPError("Series must have RealDomain to be converted to NDArray.")
+    # auto-generated from `PrivJail.notBoolSeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def not_bool(self) -> PrivSeries:
+        def __rule():
+            v = self
+            normalized = _normalizeMapped(v._value, (~v._value.astype('bool')))
+            match (bool, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t1 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t1 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t1 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t1 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t1 = none()
+            match _t1:
+                case some(sIn):
+                    return PrivSeries(value=normalized, domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self,), rule="PrivJail.notBoolSeriesRule", kind="method")
 
-        array = self._value.to_numpy(dtype=float, copy=copy)
+    # auto-generated from `PrivJail.absInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def __abs__(self) -> PrivSeries:
+        def __rule():
+            v = self
+            normalized = _normalizeMapped(v._value, v._value.astype('int64').abs())
+            match (int64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t1 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t1 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t1 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t1 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t1 = none()
+            match _t1:
+                case some(sIn):
+                    return PrivSeries(value=normalized, domain=int64(IntAny()), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self,), rule="PrivJail.absInt64SeriesRule", kind="method")
 
-        lower, upper = self.domain.range
-        lower_abs = _np.abs(lower) if lower is not None else math.inf
-        upper_abs = _np.abs(upper) if upper is not None else math.inf
-        l1_norm_max = max(lower_abs, upper_abs)
+    # auto-generated from `PrivJail.negInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def __neg__(self) -> PrivSeries:
+        def __rule():
+            v = self
+            normalized = _normalizeMapped(v._value, (-v._value.astype('int64')))
+            match (int64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t1 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t1 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t1 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t1 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t1 = none()
+            match _t1:
+                case some(sIn):
+                    return PrivSeries(value=normalized, domain=int64(IntAny()), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self,), rule="PrivJail.negInt64SeriesRule", kind="method")
 
-        new_domain = NDArrayDomain(norm_type="l1", norm_bound=l1_norm_max if l1_norm_max != math.inf else None)
-        return PrivNDArray(value          = array,
-                           distance       = self._distance,
-                           privacy_axis   = 0,
-                           domain         = new_domain,
-                           parents        = [self],
-                           keep_alignment = True)
+    # auto-generated from `PrivJail.castUInt64ToInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _astype_int64_from_uint64(self) -> PrivSeries:
+        def __rule():
+            v = self
+            normalized = _normalizeMapped(v._value, v._value.astype('int64'))
+            match (uint64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t1 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t1 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t1 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t1 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t1 = none()
+            match _t1:
+                case some(sIn):
+                    return PrivSeries(value=normalized, domain=int64(IntAny()), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self,), rule="PrivJail.castUInt64ToInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.castBoolToInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _astype_int64_from_bool(self) -> PrivSeries:
+        def __rule():
+            v = self
+            normalized = _normalizeMapped(v._value, v._value.astype('int64'))
+            match (bool, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t1 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t1 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t1 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t1 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t1 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t1 = none()
+            match _t1:
+                case some(sIn):
+                    return PrivSeries(value=normalized, domain=int64(IntAny()), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self,), rule="PrivJail.castBoolToInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.gtConstInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _gt_const(self, x1: int) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            match (int64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case some(sIn):
+                    return PrivSeries(value=_normalizeMapped(v._value, (v._value.astype('int64') > a)), domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.gtConstInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.ltConstInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _lt_const(self, x1: int) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            match (int64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case some(sIn):
+                    return PrivSeries(value=_normalizeMapped(v._value, (v._value.astype('int64') < a)), domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.ltConstInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.geConstInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _ge_const(self, x1: int) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            match (int64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case some(sIn):
+                    return PrivSeries(value=_normalizeMapped(v._value, (v._value.astype('int64') >= a)), domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.geConstInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.leConstInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _le_const(self, x1: int) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            match (int64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case some(sIn):
+                    return PrivSeries(value=_normalizeMapped(v._value, (v._value.astype('int64') <= a)), domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.leConstInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.eqConstInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _eq_const(self, x1: int) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            match (int64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case some(sIn):
+                    return PrivSeries(value=_normalizeMapped(v._value, (v._value.astype('int64') == a)), domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.eqConstInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.neConstInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _ne_const(self, x1: int) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            match (int64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case some(sIn):
+                    return PrivSeries(value=_normalizeMapped(v._value, (v._value.astype('int64') != a)), domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.neConstInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.gtConstUInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _gt_const_uint64(self, x1: int) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            match (uint64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case some(sIn):
+                    return PrivSeries(value=_normalizeMapped(v._value, (v._value.astype('uint64') > a)), domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.gtConstUInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.ltConstUInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _lt_const_uint64(self, x1: int) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            match (uint64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case some(sIn):
+                    return PrivSeries(value=_normalizeMapped(v._value, (v._value.astype('uint64') < a)), domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.ltConstUInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.geConstUInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _ge_const_uint64(self, x1: int) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            match (uint64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case some(sIn):
+                    return PrivSeries(value=_normalizeMapped(v._value, (v._value.astype('uint64') >= a)), domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.geConstUInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.leConstUInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _le_const_uint64(self, x1: int) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            match (uint64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case some(sIn):
+                    return PrivSeries(value=_normalizeMapped(v._value, (v._value.astype('uint64') <= a)), domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.leConstUInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.eqConstUInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _eq_const_uint64(self, x1: int) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            match (uint64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case some(sIn):
+                    return PrivSeries(value=_normalizeMapped(v._value, (v._value.astype('uint64') == a)), domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.eqConstUInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.neConstUInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _ne_const_uint64(self, x1: int) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            match (uint64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case some(sIn):
+                    return PrivSeries(value=_normalizeMapped(v._value, (v._value.astype('uint64') != a)), domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.neConstUInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.eqConstBoolSeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _eq_const_bool(self, x1: __import__("builtins").bool) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            match (bool, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case some(sIn):
+                    return PrivSeries(value=_normalizeMapped(v._value, (v._value.astype('bool') == a)), domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.eqConstBoolSeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.neConstBoolSeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _ne_const_bool(self, x1: __import__("builtins").bool) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            match (bool, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case some(sIn):
+                    return PrivSeries(value=_normalizeMapped(v._value, (v._value.astype('bool') != a)), domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.neConstBoolSeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.eqConstStringSeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _eq_const_string(self, x1: str) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            match (string, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case some(sIn):
+                    return PrivSeries(value=_normalizeMapped(v._value, (v._value == a)), domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.eqConstStringSeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.neConstStringSeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _ne_const_string(self, x1: str) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            match (string, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case some(sIn):
+                    return PrivSeries(value=_normalizeMapped(v._value, (v._value != a)), domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.neConstStringSeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.andConstBoolSeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _and_const_bool(self, x1: __import__("builtins").bool) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            match (bool, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case some(sIn):
+                    return PrivSeries(value=_normalizeMapped(v._value, (v._value.astype('bool') & a)), domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.andConstBoolSeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.orConstBoolSeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _or_const_bool(self, x1: __import__("builtins").bool) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            match (bool, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case some(sIn):
+                    return PrivSeries(value=_normalizeMapped(v._value, (v._value.astype('bool') | a)), domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.orConstBoolSeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.addConstInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _add_const(self, x1: int) -> PrivSeries:
+        def __rule():
+            v = self
+            k = x1
+            match (int64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case none():
+                    raise DomainMismatchError()
+                case some(sIn):
+                    match sIn:
+                        case IntAny():
+                            _t2 = ok(IntAny())
+                        case IntRange(d):
+                            if (isinstance((some(d.lo) if d.lo is not None else none()), some) and isinstance((some(d.hi) if d.hi is not None else none()), some)):
+                                _t2_d = (((some(interval(((some(d.lo) if d.lo is not None else none()).payload + k), ((some(d.hi) if d.hi is not None else none()).payload + k))) if (((-9223372036854775808) <= ((some(d.lo) if d.lo is not None else none()).payload + k)) and (((some(d.hi) if d.hi is not None else none()).payload + k) <= 9223372036854775807)) else none()) if isinstance((some(d.hi) if d.hi is not None else none()), some) else none()) if isinstance((some(d.lo) if d.lo is not None else none()), some) else none())
+                                match _t2_d:
+                                    case some(d_p):
+                                        _t2 = ok(IntRange(d_p))
+                                    case none():
+                                        _t2 = error(ValueError())
+                            else:
+                                _t2 = ok(IntAny())
+                        case IntCategorical(a):
+                            _t2 = ok(IntAny())
+                    match _t2:
+                        case ok(sOut):
+                            return PrivSeries(value=_normalizeMapped(v._value, (v._value.astype('int64') + k)), domain=int64(sOut), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                        case error(e):
+                            raise e
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.addConstInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.subConstInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _sub_const(self, x1: int) -> PrivSeries:
+        def __rule():
+            v = self
+            k = x1
+            match (int64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case none():
+                    raise DomainMismatchError()
+                case some(sIn):
+                    match sIn:
+                        case IntAny():
+                            _t2 = ok(IntAny())
+                        case IntRange(d):
+                            if (isinstance((some(d.lo) if d.lo is not None else none()), some) and isinstance((some(d.hi) if d.hi is not None else none()), some)):
+                                _t2_d = (((some(interval(((some(d.lo) if d.lo is not None else none()).payload - k), ((some(d.hi) if d.hi is not None else none()).payload - k))) if (((-9223372036854775808) <= ((some(d.lo) if d.lo is not None else none()).payload - k)) and (((some(d.hi) if d.hi is not None else none()).payload - k) <= 9223372036854775807)) else none()) if isinstance((some(d.hi) if d.hi is not None else none()), some) else none()) if isinstance((some(d.lo) if d.lo is not None else none()), some) else none())
+                                match _t2_d:
+                                    case some(d_p):
+                                        _t2 = ok(IntRange(d_p))
+                                    case none():
+                                        _t2 = error(ValueError())
+                            else:
+                                _t2 = ok(IntAny())
+                        case IntCategorical(a):
+                            _t2 = ok(IntAny())
+                    match _t2:
+                        case ok(sOut):
+                            return PrivSeries(value=_normalizeMapped(v._value, (v._value.astype('int64') - k)), domain=int64(sOut), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                        case error(e):
+                            raise e
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.subConstInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.mulConstInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _mul_const(self, x1: int) -> PrivSeries:
+        def __rule():
+            v = self
+            k = x1
+            match (int64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case none():
+                    raise DomainMismatchError()
+                case some(sIn):
+                    match sIn:
+                        case IntAny():
+                            _t2 = ok(IntAny())
+                        case IntRange(d):
+                            if (isinstance((some(d.lo) if d.lo is not None else none()), some) and isinstance((some(d.hi) if d.hi is not None else none()), some)):
+                                _t2_d = ((((lo := (some(d.lo) if d.lo is not None else none()).payload), ((hi := (some(d.hi) if d.hi is not None else none()).payload), ((kI := k), (some(interval(0, 0)) if (kI == 0) else ((some(interval((lo * kI), (hi * kI))) if (((-9223372036854775808) <= (lo * kI)) and ((hi * kI) <= 9223372036854775807)) else none()) if (0 < kI) else (some(interval((hi * kI), (lo * kI))) if (((-9223372036854775808) <= (hi * kI)) and ((lo * kI) <= 9223372036854775807)) else none()))))[-1])[-1])[-1] if isinstance((some(d.hi) if d.hi is not None else none()), some) else none()) if isinstance((some(d.lo) if d.lo is not None else none()), some) else none())
+                                match _t2_d:
+                                    case some(d_p):
+                                        _t2 = ok(IntRange(d_p))
+                                    case none():
+                                        _t2 = error(ValueError())
+                            else:
+                                _t2 = ok(IntAny())
+                        case IntCategorical(a):
+                            _t2 = ok(IntAny())
+                    match _t2:
+                        case ok(sOut):
+                            return PrivSeries(value=_normalizeMapped(v._value, (v._value.astype('int64') * k)), domain=int64(sOut), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                        case error(e):
+                            raise e
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.mulConstInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.gtConstFloat64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _gt_const_float64(self, x1: float) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            match (float64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case some(sIn):
+                    return PrivSeries(value=_normalizeMapped(v._value, (v._value.astype('float64') > a)), domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.gtConstFloat64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.ltConstFloat64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _lt_const_float64(self, x1: float) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            match (float64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case some(sIn):
+                    return PrivSeries(value=_normalizeMapped(v._value, (v._value.astype('float64') < a)), domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.ltConstFloat64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.geConstFloat64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _ge_const_float64(self, x1: float) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            match (float64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case some(sIn):
+                    return PrivSeries(value=_normalizeMapped(v._value, (v._value.astype('float64') >= a)), domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.geConstFloat64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.leConstFloat64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _le_const_float64(self, x1: float) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            match (float64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match _t2:
+                case some(sIn):
+                    return PrivSeries(value=_normalizeMapped(v._value, (v._value.astype('float64') <= a)), domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.leConstFloat64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.clipFloat64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _clip_float64(self, x1: float, x2: float) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            b = x2
+            match (float64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t3 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t3 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t3 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t3 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t3 = none()
+            match _t3:
+                case some(sIn):
+                    if ((a <= b) and (math.isfinite(a) and (math.isfinite(b) and ((a <= a) and ((a <= b) and ((a <= b) and (b <= b))))))):
+                        return PrivSeries(value=_normalizeMapped(v._value, v._value.astype('float64').clip(a, b)), domain=float64(FloatRange(floatInterval(a, b))), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                    else:
+                        raise ValueError()
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1, x2), rule="PrivJail.clipFloat64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.clipInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _clip_int64(self, x1: int, x2: int) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            b = x2
+            match (int64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t3 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t3 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t3 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t3 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t3 = none()
+            match _t3:
+                case some(sIn):
+                    if (a <= b):
+                        return PrivSeries(value=_normalizeMapped(v._value, v._value.astype('int64').clip(a, b)), domain=int64(IntRange(interval(a, b))), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                    else:
+                        raise ValueError()
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1, x2), rule="PrivJail.clipInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.betweenInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _between_int64(self, x1: int, x2: int) -> PrivSeries:
+        def __rule():
+            v = self
+            a = x1
+            b = x2
+            match (int64, v._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t3 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t3 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t3 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t3 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t3 = none()
+            match _t3:
+                case some(sIn):
+                    if (a <= b):
+                        return PrivSeries(value=_normalizeMapped(v._value, v._value.astype('int64').between(a, b)), domain=bool(BoolCategorical([False, True])), align=v._align, bound=_boundOpt(v), unit=row(), maxRecords=v._maxRecords)
+                    else:
+                        raise ValueError()
+                case none():
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1, x2), rule="PrivJail.betweenInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.addInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _add_series(self, x1: PrivSeries) -> PrivSeries:
+        def __rule():
+            v1 = self
+            v2 = x1
+            out = _normalizeZipped(v1._value, v2._value, ((n := min(v1._value.values.shape[0], v2._value.values.shape[0])), ((l := v1._value.iloc[:n]), ((r := v2._value.iloc[:n]), pd.Series((np.asarray(l.astype('int64').array, dtype='int64') + np.asarray(r.astype('int64').array, dtype='int64')).tolist(), index=l.index, name=l.name, dtype='int64'))[-1])[-1])[-1])
+            match (int64, v1._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match (int64, v2._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t3 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t3 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t3 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t3 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t3 = none()
+            match (_t2, _t3):
+                case (some(s1), some(s2)):
+                    if (v1._align == v2._align):
+                        return PrivSeries(value=out, domain=int64(IntAny()), align=v1._align, bound=_zipWithSeriesBound(v1, v2), unit=row(), maxRecords=v1._maxRecords)
+                    else:
+                        raise AlignmentMismatchError()
+                case (x, x_2):
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.addInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.subInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _sub_series(self, x1: PrivSeries) -> PrivSeries:
+        def __rule():
+            v1 = self
+            v2 = x1
+            out = _normalizeZipped(v1._value, v2._value, ((n := min(v1._value.values.shape[0], v2._value.values.shape[0])), ((l := v1._value.iloc[:n]), ((r := v2._value.iloc[:n]), pd.Series((np.asarray(l.astype('int64').array, dtype='int64') - np.asarray(r.astype('int64').array, dtype='int64')).tolist(), index=l.index, name=l.name, dtype='int64'))[-1])[-1])[-1])
+            match (int64, v1._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match (int64, v2._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t3 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t3 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t3 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t3 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t3 = none()
+            match (_t2, _t3):
+                case (some(s1), some(s2)):
+                    if (v1._align == v2._align):
+                        return PrivSeries(value=out, domain=int64(IntAny()), align=v1._align, bound=_zipWithSeriesBound(v1, v2), unit=row(), maxRecords=v1._maxRecords)
+                    else:
+                        raise AlignmentMismatchError()
+                case (x, x_2):
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.subInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.mulInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _mul_series(self, x1: PrivSeries) -> PrivSeries:
+        def __rule():
+            v1 = self
+            v2 = x1
+            out = _normalizeZipped(v1._value, v2._value, ((n := min(v1._value.values.shape[0], v2._value.values.shape[0])), ((l := v1._value.iloc[:n]), ((r := v2._value.iloc[:n]), pd.Series((np.asarray(l.astype('int64').array, dtype='int64') * np.asarray(r.astype('int64').array, dtype='int64')).tolist(), index=l.index, name=l.name, dtype='int64'))[-1])[-1])[-1])
+            match (int64, v1._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match (int64, v2._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t3 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t3 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t3 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t3 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t3 = none()
+            match (_t2, _t3):
+                case (some(s1), some(s2)):
+                    if (v1._align == v2._align):
+                        return PrivSeries(value=out, domain=int64(IntAny()), align=v1._align, bound=_zipWithSeriesBound(v1, v2), unit=row(), maxRecords=v1._maxRecords)
+                    else:
+                        raise AlignmentMismatchError()
+                case (x, x_2):
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.mulInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.ltInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _lt_series(self, x1: PrivSeries) -> PrivSeries:
+        def __rule():
+            v1 = self
+            v2 = x1
+            out = _normalizeZipped(v1._value, v2._value, ((n := min(v1._value.values.shape[0], v2._value.values.shape[0])), ((l := v1._value.iloc[:n]), ((r := v2._value.iloc[:n]), pd.Series(np.less(np.asarray(l.astype('int64').array, dtype='int64'), np.asarray(r.astype('int64').array, dtype='int64')).tolist(), index=l.index, name=l.name, dtype='bool'))[-1])[-1])[-1])
+            match (int64, v1._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match (int64, v2._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t3 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t3 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t3 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t3 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t3 = none()
+            match (_t2, _t3):
+                case (some(s1), some(s2)):
+                    if (v1._align == v2._align):
+                        return PrivSeries(value=out, domain=bool(BoolCategorical([False, True])), align=v1._align, bound=_zipWithSeriesBound(v1, v2), unit=row(), maxRecords=v1._maxRecords)
+                    else:
+                        raise AlignmentMismatchError()
+                case (x, x_2):
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.ltInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.leInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _le_series(self, x1: PrivSeries) -> PrivSeries:
+        def __rule():
+            v1 = self
+            v2 = x1
+            out = _normalizeZipped(v1._value, v2._value, ((n := min(v1._value.values.shape[0], v2._value.values.shape[0])), ((l := v1._value.iloc[:n]), ((r := v2._value.iloc[:n]), pd.Series(np.less_equal(np.asarray(l.astype('int64').array, dtype='int64'), np.asarray(r.astype('int64').array, dtype='int64')).tolist(), index=l.index, name=l.name, dtype='bool'))[-1])[-1])[-1])
+            match (int64, v1._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match (int64, v2._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t3 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t3 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t3 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t3 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t3 = none()
+            match (_t2, _t3):
+                case (some(s1), some(s2)):
+                    if (v1._align == v2._align):
+                        return PrivSeries(value=out, domain=bool(BoolCategorical([False, True])), align=v1._align, bound=_zipWithSeriesBound(v1, v2), unit=row(), maxRecords=v1._maxRecords)
+                    else:
+                        raise AlignmentMismatchError()
+                case (x, x_2):
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.leInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.gtInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _gt_series(self, x1: PrivSeries) -> PrivSeries:
+        def __rule():
+            v1 = self
+            v2 = x1
+            out = _normalizeZipped(v1._value, v2._value, ((n := min(v1._value.values.shape[0], v2._value.values.shape[0])), ((l := v1._value.iloc[:n]), ((r := v2._value.iloc[:n]), pd.Series(np.greater(np.asarray(l.astype('int64').array, dtype='int64'), np.asarray(r.astype('int64').array, dtype='int64')).tolist(), index=l.index, name=l.name, dtype='bool'))[-1])[-1])[-1])
+            match (int64, v1._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match (int64, v2._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t3 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t3 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t3 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t3 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t3 = none()
+            match (_t2, _t3):
+                case (some(s1), some(s2)):
+                    if (v1._align == v2._align):
+                        return PrivSeries(value=out, domain=bool(BoolCategorical([False, True])), align=v1._align, bound=_zipWithSeriesBound(v1, v2), unit=row(), maxRecords=v1._maxRecords)
+                    else:
+                        raise AlignmentMismatchError()
+                case (x, x_2):
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.gtInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.geInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _ge_series(self, x1: PrivSeries) -> PrivSeries:
+        def __rule():
+            v1 = self
+            v2 = x1
+            out = _normalizeZipped(v1._value, v2._value, ((n := min(v1._value.values.shape[0], v2._value.values.shape[0])), ((l := v1._value.iloc[:n]), ((r := v2._value.iloc[:n]), pd.Series(np.greater_equal(np.asarray(l.astype('int64').array, dtype='int64'), np.asarray(r.astype('int64').array, dtype='int64')).tolist(), index=l.index, name=l.name, dtype='bool'))[-1])[-1])[-1])
+            match (int64, v1._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match (int64, v2._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t3 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t3 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t3 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t3 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t3 = none()
+            match (_t2, _t3):
+                case (some(s1), some(s2)):
+                    if (v1._align == v2._align):
+                        return PrivSeries(value=out, domain=bool(BoolCategorical([False, True])), align=v1._align, bound=_zipWithSeriesBound(v1, v2), unit=row(), maxRecords=v1._maxRecords)
+                    else:
+                        raise AlignmentMismatchError()
+                case (x, x_2):
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.geInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.eqInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _eq_series(self, x1: PrivSeries) -> PrivSeries:
+        def __rule():
+            v1 = self
+            v2 = x1
+            out = _normalizeZipped(v1._value, v2._value, ((n := min(v1._value.values.shape[0], v2._value.values.shape[0])), ((l := v1._value.iloc[:n]), ((r := v2._value.iloc[:n]), pd.Series(np.equal(np.asarray(l.astype('int64').array, dtype='int64'), np.asarray(r.astype('int64').array, dtype='int64')).tolist(), index=l.index, name=l.name, dtype='bool'))[-1])[-1])[-1])
+            match (int64, v1._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match (int64, v2._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t3 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t3 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t3 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t3 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t3 = none()
+            match (_t2, _t3):
+                case (some(s1), some(s2)):
+                    if (v1._align == v2._align):
+                        return PrivSeries(value=out, domain=bool(BoolCategorical([False, True])), align=v1._align, bound=_zipWithSeriesBound(v1, v2), unit=row(), maxRecords=v1._maxRecords)
+                    else:
+                        raise AlignmentMismatchError()
+                case (x, x_2):
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.eqInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.neInt64SeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _ne_series(self, x1: PrivSeries) -> PrivSeries:
+        def __rule():
+            v1 = self
+            v2 = x1
+            out = _normalizeZipped(v1._value, v2._value, ((n := min(v1._value.values.shape[0], v2._value.values.shape[0])), ((l := v1._value.iloc[:n]), ((r := v2._value.iloc[:n]), pd.Series(np.not_equal(np.asarray(l.astype('int64').array, dtype='int64'), np.asarray(r.astype('int64').array, dtype='int64')).tolist(), index=l.index, name=l.name, dtype='bool'))[-1])[-1])[-1])
+            match (int64, v1._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match (int64, v2._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t3 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t3 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t3 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t3 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t3 = none()
+            match (_t2, _t3):
+                case (some(s1), some(s2)):
+                    if (v1._align == v2._align):
+                        return PrivSeries(value=out, domain=bool(BoolCategorical([False, True])), align=v1._align, bound=_zipWithSeriesBound(v1, v2), unit=row(), maxRecords=v1._maxRecords)
+                    else:
+                        raise AlignmentMismatchError()
+                case (x, x_2):
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.neInt64SeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.andBoolSeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _and_series(self, x1: PrivSeries) -> PrivSeries:
+        def __rule():
+            v1 = self
+            v2 = x1
+            out = _normalizeZipped(v1._value, v2._value, ((n := min(v1._value.values.shape[0], v2._value.values.shape[0])), ((l := v1._value.iloc[:n]), ((r := v2._value.iloc[:n]), pd.Series(np.logical_and(np.asarray(l.astype('bool').array, dtype=bool), np.asarray(r.astype('bool').array, dtype=bool)).tolist(), index=l.index, name=l.name, dtype='bool'))[-1])[-1])[-1])
+            match (bool, v1._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match (bool, v2._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t3 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t3 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t3 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t3 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t3 = none()
+            match (_t2, _t3):
+                case (some(s1), some(s2)):
+                    if (v1._align == v2._align):
+                        return PrivSeries(value=out, domain=bool(BoolCategorical([False, True])), align=v1._align, bound=_zipWithSeriesBound(v1, v2), unit=row(), maxRecords=v1._maxRecords)
+                    else:
+                        raise AlignmentMismatchError()
+                case (x, x_2):
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.andBoolSeriesRule", kind="method")
+
+    # auto-generated from `PrivJail.orBoolSeriesRule` (template `@privjail: def_method`)
+    @egrpc.method
+    def _or_series(self, x1: PrivSeries) -> PrivSeries:
+        def __rule():
+            v1 = self
+            v2 = x1
+            out = _normalizeZipped(v1._value, v2._value, ((n := min(v1._value.values.shape[0], v2._value.values.shape[0])), ((l := v1._value.iloc[:n]), ((r := v2._value.iloc[:n]), pd.Series(np.logical_or(np.asarray(l.astype('bool').array, dtype=bool), np.asarray(r.astype('bool').array, dtype=bool)).tolist(), index=l.index, name=l.name, dtype='bool'))[-1])[-1])[-1])
+            match (bool, v1._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t2 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t2 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t2 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t2 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t2 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t2 = none()
+            match (bool, v2._domain):
+                case (_pe0, int64(s)) if _pe0 is int64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is int64:
+                    _t3 = none()
+                case (_pe0, uint64(s)) if _pe0 is uint64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is uint64:
+                    _t3 = none()
+                case (_pe0, bool(s)) if _pe0 is bool:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is bool:
+                    _t3 = none()
+                case (_pe0, string(s)) if _pe0 is string:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is string:
+                    _t3 = none()
+                case (_pe0, float64(s)) if _pe0 is float64:
+                    _t3 = some(s)
+                case (_pe0, x) if _pe0 is float64:
+                    _t3 = none()
+            match (_t2, _t3):
+                case (some(s1), some(s2)):
+                    if (v1._align == v2._align):
+                        return PrivSeries(value=out, domain=bool(BoolCategorical([False, True])), align=v1._align, bound=_zipWithSeriesBound(v1, v2), unit=row(), maxRecords=v1._maxRecords)
+                    else:
+                        raise AlignmentMismatchError()
+                case (x, x_2):
+                    raise DomainMismatchError()
+        return post_rule_inherit_accountant(__rule(), inputs=(self, x1), rule="PrivJail.orBoolSeriesRule", kind="method")
+
+    def __init__(
+        self,
+        value: pd.Series[Any],
+        domain: ValueDomain,
+        align: int,
+        bound: int | none | some[int] | None,
+        maxRecords: int | none | some[int] | None,
+        unit: row | series_user = row(),
+        *,
+        accountant: Accountant[Any] | None = None,
+    ) -> None:
+        if not isinstance(value, pd.Series):
+            raise TypeError("PrivSeries raw value must be a pd.Series")
+        _check_nonnegative_int("align", align)
+
+        self._value = value
+        self._domain = domain
+        self._align = align
+        self._bound = _normalize_optional_int("bound", bound)
+        if not isinstance(unit, (row, series_user)):
+            raise TypeError("unit must be row() or series_user(...)")
+        self._unit = unit
+        self._maxRecords = _normalize_optional_int("maxRecords", maxRecords)
+        init_accountant(self, accountant)
+
+    @egrpc.property
+    def accountant(self) -> Accountant[Any]:
+        return self._accountant
+
+    @accountant.setter
+    def accountant(self, accountant: Accountant[Any]) -> None:
+        assign_accountant(self, accountant)
+
+    def _get_dummy_ser(self, n_rows: int = 3) -> pd.Series:
+        # Keep REPL display value-redacted. The series name is not currently
+        # verified public metadata in privjail, so it is intentionally omitted.
+        index = list(range(n_rows)) + ["..."]
+        dummy_data = ["***" for _ in range(n_rows)] + ["..."]
+        return pd.Series(dummy_data, index=index)
+
+    def _display_domain(self) -> ValueDomain:
+        fields = getattr(self, "__dict__", {})
+        if "_domain" in fields:
+            return self._domain
+        return self.domain
+
+    def _display_dtype(self) -> str:
+        return public_domain_view(self._display_domain()).dtype
+
+    def __str__(self) -> str:
+        with pd.option_context("display.show_dimensions", False):
+            return self._get_dummy_ser().__str__().replace(
+                "dtype: object",
+                f"dtype: {self._display_dtype()}",
+            )
+
+    def __repr__(self) -> str:
+        with pd.option_context("display.show_dimensions", False):
+            return self._get_dummy_ser().__repr__().replace(
+                "dtype: object",
+                f"dtype: {self._display_dtype()}",
+            )
+
+    def astype(self, dtype: Any) -> PrivSeries:
+        target_is_int64 = (
+            dtype is int64
+            or pd.api.types.pandas_dtype(dtype) == pd.api.types.pandas_dtype("int64")
+        )
+        if not target_is_int64:
+            raise TypeError(
+                f"PrivSeries.astype: target {dtype!r} is not backed by a verified rule"
+            )
+        if self.domain.kind == "uint64":
+            return self._astype_int64_from_uint64()
+        if self.domain.kind == "bool":
+            return self._astype_int64_from_bool()
+        if self.domain.kind == "int64":
+            return self
+        raise DomainMismatchError()
+
+    def _integer_const_rhs(self, other: Any) -> int:
+        if isinstance(other, builtins.bool) or not isinstance(other, Integral):
+            raise TypeError("PrivSeries const comparison requires an integer RHS")
+        return int(other)
+
+    def _int64_const_rhs(self, other: Any) -> int:
+        if self.domain.kind != "int64":
+            raise DomainMismatchError()
+        value = self._integer_const_rhs(other)
+        if value < -(2**63) or value > 2**63 - 1:
+            raise ValueError("PrivSeries int64 const operation requires an Int64 RHS")
+        return value
+
+    def _uint64_const_rhs(self, other: Any) -> int:
+        if self.domain.kind != "uint64":
+            raise DomainMismatchError()
+        value = self._integer_const_rhs(other)
+        if value < 0:
+            raise ValueError("PrivSeries uint64 const comparison requires a nonnegative RHS")
+        if value > 2**64 - 1:
+            raise ValueError("PrivSeries uint64 const comparison requires a UInt64 RHS")
+        return value
+
+    def _bool_const_rhs(self, other: Any) -> bool:
+        if self.domain.kind != "bool":
+            raise DomainMismatchError()
+        if not isinstance(other, builtins.bool):
+            raise TypeError("PrivSeries bool const operation requires a bool RHS")
+        return other
+
+    def _float64_const_rhs(self, other: Any) -> float:
+        if self.domain.kind != "float64":
+            raise DomainMismatchError()
+        if isinstance(other, builtins.bool) or not isinstance(other, Real):
+            raise TypeError("PrivSeries float64 const comparison requires a numeric RHS")
+        value = float(other)
+        if not math.isfinite(value):
+            raise ValueError("PrivSeries float64 const comparison requires a finite RHS")
+        return value
+
+    def _string_const_rhs(self, other: Any) -> str:
+        if self.domain.kind != "string":
+            raise DomainMismatchError()
+        if not isinstance(other, str):
+            raise TypeError("PrivSeries string const comparison requires a string RHS")
+        return other
+
+    def _series_rhs(self, other: Any) -> PrivSeries:
+        if not isinstance(other, PrivSeries):
+            raise TypeError("PrivSeries binary operation requires a PrivSeries RHS")
+        return other
+
+    def clip(self, lower: Any, upper: Any) -> PrivSeries:
+        if self.domain.kind == "int64":
+            return self._clip_int64(
+                self._int64_const_rhs(lower),
+                self._int64_const_rhs(upper),
+            )
+        if self.domain.kind == "float64":
+            return self._clip_float64(
+                self._float64_const_rhs(lower),
+                self._float64_const_rhs(upper),
+            )
+        raise DomainMismatchError()
+
+    def between(self, left: Any, right: Any) -> PrivSeries:
+        if self.domain.kind != "int64":
+            raise DomainMismatchError()
+        return self._between_int64(
+            self._int64_const_rhs(left),
+            self._int64_const_rhs(right),
+        )
 
     @property
-    def values(self) -> PrivNDArray:
-        return self.to_numpy(copy=True)
+    def shape(self) -> tuple[PrivInt]:
+        return (self.size,)
 
-    # TODO: add test
-    @egrpc.method
-    def head(self, n: int = 5) -> PrivSeries[T]:
-        self._assert_not_uldp()
-        return PrivSeries[T](data           = self._value.head(n),
-                             domain         = self.domain,
-                             distance       = self._distance * 2,
-                             parents        = [self],
-                             keep_alignment = False)
-
-    # TODO: add test
-    @egrpc.method
-    def tail(self, n: int = 5) -> PrivSeries[T]:
-        self._assert_not_uldp()
-        return PrivSeries[T](data           = self._value.tail(n),
-                             domain         = self.domain,
-                             distance       = self._distance * 2,
-                             parents        = [self],
-                             keep_alignment = False)
-
-    # TODO: add test
-    @egrpc.method
-    def sort_values(self, *, ascending: bool = True) -> PrivSeries[T]:
-        ser = self._value.sort_values(ascending=ascending, kind="stable")
-        return PrivSeries[T](data           = ser,
-                             domain         = self.domain,
-                             distance       = self._distance,
-                             is_user_key    = self._is_user_key,
-                             user_max_freq  = self._user_max_freq,
-                             parents        = [self],
-                             keep_alignment = False)
-
-    @egrpc.method
-    def replace(self,
-                to_replace : ElementType | None = None,
-                value      : ElementType | None = None,
-                ) -> PrivSeries[T]:
-        self._assert_not_uldp()
-
-        if (not is_realnum(to_replace)) or (not is_realnum(value)):
-            # TODO: consider string and category dtype
-            raise NotImplementedError
-
-        if self.domain.dtype == "int64" and _np.isnan(value):
-            new_domain = copy.copy(self.domain)
-            new_domain.dtype = "Int64"
-
-        elif isinstance(self.domain, RealDomain):
-            a, b = self.domain.range
-            if (a is None or a <= to_replace) and (b is None or to_replace <= b):
-                new_a = min(a, value) if a is not None else None
-                new_b = max(b, value) if b is not None else None
-
-                new_domain = copy.copy(self.domain)
-                new_domain.range = (new_a, new_b)
-
-            else:
-                new_domain = self.domain
-
-        else:
-            new_domain = self.domain
-
-        ser = self._value.replace(to_replace, value)
-        return PrivSeries[T](data           = ser,
-                             domain         = new_domain,
-                             distance       = self._distance,
-                             parents        = [self],
-                             keep_alignment = True)
-
-    @egrpc.method
-    def dropna(self, *, ignore_index: bool = False) -> PrivSeries[T]:
-        if ignore_index:
-            raise DPError("`ignore_index` must be False. Index cannot be reindexed with positions.")
-
-        if self.domain.dtype == "Int64":
-            new_domain = copy.copy(self.domain)
-            new_domain.dtype = "int64"
-        else:
-            new_domain = self.domain
-
-        return PrivSeries[T](data           = self._value.dropna(),
-                             domain         = new_domain,
-                             distance       = self._distance,
-                             is_user_key    = self._is_user_key,
-                             user_max_freq  = self._user_max_freq,
-                             parents        = [self],
-                             keep_alignment = True)
-
-    @egrpc.method
-    def clip(self,
-             lower : realnum | None = None,
-             upper : realnum | None = None,
-             ) -> PrivSeries[T]:
-        self._assert_not_uldp()
-
-        if not isinstance(self.domain, RealDomain):
-            raise TypeError("Domain must be real numbers.")
-
-        new_domain = copy.copy(self.domain)
-        a, b = self.domain.range
-        new_a = a if lower is None else lower if a is None else max(a, lower)
-        new_b = b if upper is None else upper if b is None else min(b, upper)
-        new_domain.range = (new_a, new_b)
-
-        ser = self._value.clip(float(lower) if lower is not None else None,
-                               float(upper) if upper is not None else None)
-        return PrivSeries[T](data           = ser,
-                             domain         = new_domain,
-                             distance       = self._distance,
-                             parents        = [self],
-                             keep_alignment = True)
-
-    @egrpc.method
-    def sum(self) -> SensitiveInt | SensitiveFloat:
-        self._assert_not_uldp()
-
-        new_distance = self._distance * sum_sensitivity(self.domain)
-
-        s = self._value.sum()
-
-        if self.domain.dtype in ["int64", "Int64"]:
-            return SensitiveInt(s, new_distance, parents=[self])
-        elif self.domain.dtype in ["float64", "Float64"]:
-            return SensitiveFloat(s, new_distance, parents=[self])
-        else:
-            raise ValueError
+    @property
+    def ndim(self) -> int:
+        return 1
 
     def mean(self, eps: float) -> float:
         eps_each = eps / 2
         return self.sum().reveal(eps=eps_each) / self.shape[0].reveal(eps=eps_each)
 
-    @egrpc.method
-    def value_counts(self,
-                     normalize : bool       = False,
-                     sort      : bool       = True,
-                     ascending : bool       = False,
-                     bins      : int | None = None,
-                     dropna    : bool       = True,
-                     ) -> SensitiveSeries[int]:
-        self._assert_not_uldp()
-
-        if normalize:
-            # TODO: what is the sensitivity?
-            raise NotImplementedError
-
+    def value_counts(
+        self,
+        normalize: bool = False,
+        sort: bool = False,
+        ascending: bool = False,
+        bins: int | None = None,
+        dropna: bool = True,
+    ) -> PrivAggSeries:
+        # The verified rule returns counts in categorical domain order,
+        # matching pandas `value_counts(sort=False)`. Other pandas modes
+        # need separate verified rules before they can be exposed.
+        if normalize is not False:
+            raise NotImplementedError("privjail.value_counts currently supports normalize=False only")
+        if sort is not False:
+            raise NotImplementedError("privjail.value_counts currently supports sort=False only")
+        if ascending is not False:
+            raise NotImplementedError("privjail.value_counts currently supports ascending=False only")
         if bins is not None:
-            # TODO: support continuous values
-            raise NotImplementedError
+            raise NotImplementedError("privjail.value_counts currently does not support bins")
+        if dropna is not True:
+            raise NotImplementedError("privjail.value_counts currently supports dropna=True only")
+        return self._value_counts()
 
-        if sort:
-            raise DPError("The `sort` argument must be False.")
+    def __add__(self, other: Any) -> PrivSeries:
+        if isinstance(other, PrivSeries):
+            return self._add_series(other)
+        return self._add_const(self._int64_const_rhs(other))
 
-        if isinstance(self.domain, CategoryDomain):
-            values = list(self.domain.categories)
-        else:
-            raise DPError("Series for value_counts() must be of a categorical type")
+    def __radd__(self, other: Any) -> PrivSeries:
+        return self._add_const(self._int64_const_rhs(other))
 
-        if not dropna and not any(_np.isnan(values)): # type: ignore
-            # TODO: consider handling for pd.NA
-            warnings.warn("Counts for NaN will be dropped from the result because NaN is not included in `values`", UserWarning)
+    def __sub__(self, other: Any) -> PrivSeries:
+        if isinstance(other, PrivSeries):
+            return self._sub_series(other)
+        return self._sub_const(self._int64_const_rhs(other))
 
-        counts = self._value.value_counts(normalize, sort, ascending, bins, dropna)
+    def __mul__(self, other: Any) -> PrivSeries:
+        if isinstance(other, PrivSeries):
+            return self._mul_series(other)
+        return self._mul_const(self._int64_const_rhs(other))
 
-        # Select only the specified values and fill non-existent counts with 0
-        counts = counts.reindex(values, fill_value=0)
+    def __rmul__(self, other: Any) -> PrivSeries:
+        return self._mul_const(self._int64_const_rhs(other))
 
-        return SensitiveSeries[int](data                = counts,
-                                    distance_group_axes = None,
-                                    distance            = self._distance,
-                                    parents             = [self])
+    def __gt__(self, other: int | bool | str | float | PrivSeries) -> PrivSeries:
+        if isinstance(other, PrivSeries):
+            return self._gt_series(other)
+        if self.domain.kind == "int64":
+            return self._gt_const(self._int64_const_rhs(other))
+        if self.domain.kind == "uint64":
+            return self._gt_const_uint64(self._uint64_const_rhs(other))
+        if self.domain.kind == "float64":
+            return self._gt_const_float64(self._float64_const_rhs(other))
+        raise DomainMismatchError()
 
-@egrpc.remoteclass
-class SensitiveSeries(Generic[T], Prisoner[_pd.Series]):
-    _distance_group_axes   : tuple[int, ...] | None
-    _partitioned_distances : list[RealExpr] | None
-    _distributed_ser       : _pd.Series[Any] | None
+    def __lt__(self, other: int | bool | str | float | PrivSeries) -> PrivSeries:
+        if isinstance(other, PrivSeries):
+            return self._lt_series(other)
+        if self.domain.kind == "int64":
+            return self._lt_const(self._int64_const_rhs(other))
+        if self.domain.kind == "uint64":
+            return self._lt_const_uint64(self._uint64_const_rhs(other))
+        if self.domain.kind == "float64":
+            return self._lt_const_float64(self._float64_const_rhs(other))
+        raise DomainMismatchError()
 
-    def __init__(self,
-                 data                  : Any,
-                 distance_group_axes   : tuple[int, ...] | None    = None,
-                 distance              : RealExpr | None           = None,
-                 partitioned_distances : Sequence[RealExpr] | None = None,
-                 index                 : Any                       = None,
-                 name                  : ElementType | None        = None,
-                 *,
-                 parents               : Sequence[Prisoner[Any]]   = [],
-                 accountant            : Accountant[Any] | None    = None,
-                 distributed_ser       : _pd.Series[Any] | None    = None,
-                 ):
-        self._distance_group_axes = tuple(distance_group_axes) if distance_group_axes is not None else None
-        self._partitioned_distances = list(partitioned_distances) if partitioned_distances is not None else None
-        self._distributed_ser = distributed_ser
+    def __ge__(self, other: int | bool | str | float | PrivSeries) -> PrivSeries:
+        if isinstance(other, PrivSeries):
+            return self._ge_series(other)
+        if self.domain.kind == "int64":
+            return self._ge_const(self._int64_const_rhs(other))
+        if self.domain.kind == "uint64":
+            return self._ge_const_uint64(self._uint64_const_rhs(other))
+        if self.domain.kind == "float64":
+            return self._ge_const_float64(self._float64_const_rhs(other))
+        raise DomainMismatchError()
 
-        ser = _pd.Series(data, index=index, name=name)
+    def __le__(self, other: int | bool | str | float | PrivSeries) -> PrivSeries:
+        if isinstance(other, PrivSeries):
+            return self._le_series(other)
+        if self.domain.kind == "int64":
+            return self._le_const(self._int64_const_rhs(other))
+        if self.domain.kind == "uint64":
+            return self._le_const_uint64(self._uint64_const_rhs(other))
+        if self.domain.kind == "float64":
+            return self._le_const_float64(self._float64_const_rhs(other))
+        raise DomainMismatchError()
 
-        if self._distance_group_axes is None:
-            if distance is None:
-                raise ValueError("`distance` must be specified when distance_group_axes is None.")
-            if self._partitioned_distances is not None:
-                raise ValueError("`partitioned_distances` must not be provided when distance_group_axes is None.")
+    def __eq__(self, other: int | bool | str | float | PrivSeries) -> PrivSeries:  # type: ignore[override]
+        if isinstance(other, PrivSeries):
+            return self._eq_series(other)
+        if self.domain.kind == "int64":
+            return self._eq_const(self._int64_const_rhs(other))
+        if self.domain.kind == "uint64":
+            return self._eq_const_uint64(self._uint64_const_rhs(other))
+        if self.domain.kind == "bool":
+            return self._eq_const_bool(self._bool_const_rhs(other))
+        if self.domain.kind == "string":
+            return self._eq_const_string(self._string_const_rhs(other))
+        raise DomainMismatchError()
 
-        elif self._distance_group_axes == (0,):
-            if self._partitioned_distances is None:
-                raise ValueError("`partitioned_distances` is required when distance_group_axes=(0,).")
-            if len(ser) != len(self._partitioned_distances):
-                raise ValueError("`partitioned_distances` length must match the series length.")
+    def __ne__(self, other: int | bool | str | float | PrivSeries) -> PrivSeries:  # type: ignore[override]
+        if isinstance(other, PrivSeries):
+            return self._ne_series(other)
+        if self.domain.kind == "int64":
+            return self._ne_const(self._int64_const_rhs(other))
+        if self.domain.kind == "uint64":
+            return self._ne_const_uint64(self._uint64_const_rhs(other))
+        if self.domain.kind == "bool":
+            return self._ne_const_bool(self._bool_const_rhs(other))
+        if self.domain.kind == "string":
+            return self._ne_const_string(self._string_const_rhs(other))
+        raise DomainMismatchError()
 
-            distance = sum(self._partitioned_distances, start=RealExpr(0))
+    def __and__(self, other: bool | PrivSeries) -> PrivSeries:
+        if isinstance(other, PrivSeries):
+            return self._and_series(other)
+        return self._and_const_bool(self._bool_const_rhs(other))
 
-        else:
-            raise ValueError("Unsupported distance_group_axes for SensitiveSeries.")
+    def __rand__(self, other: Any) -> PrivSeries:
+        if isinstance(other, PrivSeries):
+            return other._and_series(self)
+        return self._and_const_bool(self._bool_const_rhs(other))
 
-        super().__init__(value=ser, distance=distance, parents=parents, accountant=accountant)
+    def __or__(self, other: bool | PrivSeries) -> PrivSeries:
+        if isinstance(other, PrivSeries):
+            return self._or_series(other)
+        return self._or_const_bool(self._bool_const_rhs(other))
 
-        if self._distance_group_axes is None and self._distributed_ser is not None:
-            self._partitioned_distances = [value._distance for value in self._distributed_ser]
+    def __ror__(self, other: Any) -> PrivSeries:
+        if isinstance(other, PrivSeries):
+            return other._or_series(self)
+        return self._or_const_bool(self._bool_const_rhs(other))
 
-    def _distance_of(self, key: ElementType) -> RealExpr:
-        components = self._ensure_partitioned_distances()
-        idx = self.index.get_loc(key)
-        assert isinstance(idx, int)
-        return components[idx]
 
-    def _wrap_sensitive_value(self,
-                              value      : ElementType,
-                              distance   : RealExpr,
-                              parents    : Sequence[Prisoner[Any]],
-                              accountant : Accountant[Any] | None = None,
-                              ) -> SensitiveInt | SensitiveFloat:
-        if self._value.dtype in ["int64", "Int64"]:
-            assert is_integer(value)
-            return SensitiveInt(value, distance=distance, parents=parents, accountant=accountant)
-        elif self._value.dtype in ["float64", "Float64"]:
-            assert is_floating(value)
-            return SensitiveFloat(value, distance=distance, parents=parents, accountant=accountant)
-        else:
-            raise Exception
+def _maxAbs_q(d):
+    match ((some(d.lo) if d.lo is not None else none()), (some(d.hi) if d.hi is not None else none())):
+        case (some(lo), some(hi)):
+            _ret = some(max(abs(lo), abs(hi)))
+        case (x, x_2):
+            _ret = none()
+    return _ret
 
-    def _ensure_partitioned_distances(self) -> list[RealExpr]:
-        if self._distance_group_axes is None:
-            if self._partitioned_distances is None:
-                self._partitioned_distances = self._distance.create_exclusive_children(len(self))
 
-        elif self._distance_group_axes == (0,):
-            assert self._partitioned_distances is not None
+def _boundOpt(v):
+    match v._unit:
+        case row():
+            _ret = v._bound
+        case series_user(maxFreq):
+            _ret = none()
+    return _ret
 
-        else:
-            raise ValueError("Unsupported distance_group_axes for SensitiveSeries.")
 
-        assert self._partitioned_distances is not None
-        return self._partitioned_distances
+def _finiteBound(v):
+    match _boundOpt(v):
+        case some(n):
+            _ret = ok(n)
+        case none():
+            _ret = error(DomainUnboundedError("operation requires a finite standalone sensitivity bound"))
+    return _ret
 
-    def _get_distributed_ser(self) -> _pd.Series[Any]:
-        assert self._distance_group_axes is None
 
-        if self._distributed_ser is None:
-            effective_max_distance = float(self._distance.max())
-            if effective_max_distance != 1.0:
-                raise DPError("Parallel composition requires adjacent databases (max_distance=1)")
+def _normalizeMapped(source, result):
+    if (result.values.shape[0] == source.values.shape[0]):
+        _ret = result.set_axis(source.index)
+    else:
+        _ret = result.reset_index(drop=True)
+    return _ret
 
-            distances = self._ensure_partitioned_distances()
 
-            child_accountants = self.accountant.create_parallel_accountants(len(distances))
-            data = [self._wrap_sensitive_value(v, distance=d, parents=[self], accountant=child_accountant)
-                    for v, d, child_accountant in zip(self._value, distances, child_accountants)]
+def _normalizeZipped(left, right, result):
+    n = min(left.values.shape[0], right.values.shape[0])
+    if (result.values.shape[0] == n):
+        _ret = result.set_axis(left.iloc[:n].index)
+    else:
+        _ret = result.reset_index(drop=True)
+    return _ret
 
-            self._distributed_ser = _pd.Series(data, index=self.index, name=self.name)
 
-        return self._distributed_ser
+def _intMaxAbs_q(x):
+    match x:
+        case int64(IntRange(d)):
+            _ret = _maxAbs_q(d)
+        case x_2:
+            _ret = none()
+    return _ret
 
-    def _get_dummy_ser(self) -> _pd.Series[str]:
-        dummy_data = ['***' for _ in self.index]
-        # TODO: dtype becomes 'object'
-        return _pd.Series(dummy_data, index=self.index, name=self.name)
 
-    def __str__(self) -> str:
-        with _pd.option_context('display.show_dimensions', False):
-            # return self._get_dummy_ser().__str__().replace("dtype: object", f"dtype: {self.domain.dtype}")
-            return self._get_dummy_ser().__str__()
-
-    def __repr__(self) -> str:
-        with _pd.option_context('display.show_dimensions', False):
-            # return self._get_dummy_ser().__repr__().replace("dtype: object", f"dtype: {self.domain.dtype}")
-            return self._get_dummy_ser().__repr__()
-
-    def __len__(self) -> int:
-        return self.shape[0]
-
-    def __iter__(self) -> Iterator[SensitiveInt | SensitiveFloat]:
-        return iter([self[idx] for idx in self.index])
-
-    @egrpc.multimethod
-    def __getitem__(self, key: ElementType) -> SensitiveInt | SensitiveFloat:
-        if self._distance_group_axes is None:
-            return copy.copy(self._get_distributed_ser().loc[key]) # type: ignore
-        elif self._distance_group_axes == (0,):
-            return self._wrap_sensitive_value(self._value[key], distance=self._distance_of(key), parents=[self])
-        else:
-            raise ValueError("Unsupported distance_group_axes for SensitiveSeries.")
-
-    @egrpc.property
-    def index(self) -> _pd.Index:
-        return self._value.index
-
-    @egrpc.property
-    def name(self) -> ElementType | None:
-        return self._value.name  # type: ignore[return-value]
-
-    @egrpc.property
-    def shape(self) -> tuple[int, ...]:
-        return self._value.shape
-
-    @egrpc.property
-    def size(self) -> int:
-        return self._value.size
-
-    @egrpc.method
-    def to_numpy(self, copy: bool | None = None) -> SensitiveNDArray:
-        if copy is None or not copy:
-            raise NotImplementedError("`copy` must be True in privjail to_numpy().")
-
-        try:
-            array = self._value.to_numpy(dtype=float, copy=copy)
-        except (TypeError, ValueError) as exc:
-            raise DPError("Series must have RealDomain to be converted to NDArray.") from exc
-
-        return SensitiveNDArray(value     = array,
-                                distance  = self._distance,
-                                norm_type = "l1",
-                                parents   = [self])
-
-    @property
-    def values(self) -> SensitiveNDArray:
-        return self.to_numpy(copy=True)
-
-    @egrpc.method
-    def max(self) -> SensitiveInt | SensitiveFloat:
-        # TODO: args?
-        if self._distance_group_axes == (0,):
-            components = self._ensure_partitioned_distances()
-            distance = functools.reduce(dmax, components)
-        else:
-            distance = self._distance
-
-        return self._wrap_sensitive_value(self._value.max(), distance=distance, parents=[self])
-
-    @egrpc.method
-    def min(self) -> SensitiveInt | SensitiveFloat:
-        # TODO: args?
-        if self._distance_group_axes == (0,):
-            components = self._ensure_partitioned_distances()
-            distance = functools.reduce(dmax, components)
-        else:
-            distance = self._distance
-
-        return self._wrap_sensitive_value(self._value.min(), distance=distance, parents=[self])
-
-    def reveal(self,
-               *,
-               eps   : floating | None = None,
-               delta : floating | None = None,
-               rho   : floating | None = None,
-               scale : floating | None = None,
-               mech  : str             = "laplace",
-               ) -> _pd.Series:
-        if mech == "laplace":
-            from ..mechanism import laplace_mechanism
-            return laplace_mechanism(self,
-                                     eps   = float(eps)   if eps   is not None else None,
-                                     scale = float(scale) if scale is not None else None)
-        elif mech == "gaussian":
-            from ..mechanism import gaussian_mechanism
-            return gaussian_mechanism(self,
-                                      eps   = float(eps)   if eps   is not None else None,
-                                      delta = float(delta) if delta is not None else None,
-                                      rho   = float(rho)   if rho   is not None else None,
-                                      scale = float(scale) if scale is not None else None)
-        else:
-            raise ValueError(f"Unknown DP mechanism: '{mech}'")
+def _zipWithSeriesBound(v1, v2):
+    match (v1._unit, v2._unit):
+        case (row(), row()):
+            _ret = v1._bound
+        case (x, x_2):
+            _ret = none()
+    return _ret

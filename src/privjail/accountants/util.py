@@ -55,6 +55,8 @@ class AccountingGroup:
 
 T = TypeVar("T")
 
+# While tracing a JAX computation, spends are recorded instead of applied
+# (see privjail.jax.execution).
 _accounting_trace: list[Any] | None = None
 
 @contextmanager
@@ -77,8 +79,13 @@ class Accountant(ABC, Generic[T]):
     _depth            : int
     _accounting_group : AccountingGroup | None
     _prepaid          : bool
+    _owner_controlled_root : bool
 
     accountant_registry: ClassVar[weakref.WeakSet[Accountant[Any]]] = weakref.WeakSet()
+    # Dataset-owner roots are held strongly here.  The WeakSet above remains
+    # useful for diagnostics and child-tree rendering, but must not determine
+    # whether a source budget is still enforced.
+    authoritative_root_registry: ClassVar[dict[str, Accountant[Any]]] = {}
 
     def __init__(self,
                  *,
@@ -97,6 +104,9 @@ class Accountant(ABC, Generic[T]):
         self._root_name        = parent._root_name if parent is not None else ""
         self._depth            = parent._depth + 1 if parent is not None else 0
         self._prepaid          = prepaid
+        self._owner_controlled_root = False
+        self._root_spend_commit = None
+        self._root_spend_refresh = None
 
         if accounting_group is not None:
             self._accounting_group = accounting_group
@@ -146,6 +156,13 @@ class Accountant(ABC, Generic[T]):
             return
         self.assert_budget(budget)
 
+        if self._parent is None and self._root_spend_commit is not None:
+            # The authority composes against its own current state.  With a
+            # durable ledger this is one SQLite transaction, so another
+            # process cannot pass the same limit concurrently.
+            self._root_spend_commit(self, budget)
+            return
+
         next_budget_spent = self.compose(self._budget_spent, budget)
 
         if self._budget_limit is not None and self.exceeds(next_budget_spent, self._budget_limit):
@@ -155,6 +172,16 @@ class Accountant(ABC, Generic[T]):
             self.propagate(next_budget_spent, self._parent)
 
         self._budget_spent = next_budget_spent
+
+    def install_root_budget_authority(self, authority: Any) -> None:
+        if self._parent is not None:
+            raise ValueError("budget authority can only be installed on a root accountant")
+        self._root_spend_commit = authority.commit
+        self._root_spend_refresh = authority.refresh
+
+    def refresh_root_budget_spent(self) -> None:
+        if self._parent is None and self._root_spend_refresh is not None:
+            self._root_spend_refresh(self)
 
     def create_parallel_accountants(self, n_children: int) -> list[Accountant[Any]]:
         if n_children < 0:

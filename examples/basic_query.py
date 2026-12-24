@@ -13,22 +13,42 @@
 # limitations under the License.
 
 import argparse
+from pathlib import Path
+
 import privjail as pj
 import privjail.pandas as ppd
 
-def main(args):
-    df = ppd.read_csv("data/adult_train.csv", "schema/adult.json").dropna()
+
+def main(args: argparse.Namespace) -> None:
+    # Resolve data paths relative to this example file. In remote mode, the
+    # schema and budget come from the server's privjail.json instead.
+    example_dir = Path(__file__).resolve().parent
+    df = ppd.read_csv(
+        args.data_path or str(example_dir / "data/adult_train.csv"),
+        args.schema_path or str(example_dir / "schema/adult.json"),
+    )
+    df = df.dropna()
 
     n = 1000
     eps = args.eps
 
     print()
     print("Income stats of younger age groups:")
-    print(df.sort_values("age").head(n)["income"].value_counts(sort=False).reveal(eps=eps))
+    print(
+        df.sort_values("age")
+        .head(n)["income"]
+        .value_counts(sort=False)
+        .reveal(eps=eps)
+    )
 
     print()
     print("Income stats of older age groups:")
-    print(df.sort_values("age").tail(n)["income"].value_counts(sort=False).reveal(eps=eps))
+    print(
+        df.sort_values("age")
+        .tail(n)["income"]
+        .value_counts(sort=False)
+        .reveal(eps=eps)
+    )
 
     print()
     print("Average age by income:")
@@ -46,11 +66,18 @@ def main(args):
 
     print()
     print("Sum of capital-gain and capital-loss of PhDs aged under 40")
-    print(df[(df["education"] == "Doctorate") & (df["age"] < 40)][["capital-gain", "capital-loss"]].sum().reveal(eps=eps))
+    print(
+        df[(df["education"] == "Doctorate") & (df["age"] < 40)][
+            ["capital-gain", "capital-loss"]
+        ]
+        .sum()
+        .reveal(eps=eps)
+    )
 
     print()
     print("Consumed Privacy Budget:")
     print(pj.budgets_spent())
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
@@ -58,6 +85,8 @@ if __name__ == "__main__":
     parser.add_argument("--host", type=str, default="localhost")
     parser.add_argument("--port", type=int, default=12345)
     parser.add_argument("--eps", type=float, default=1.0)
+    parser.add_argument("--data-path", type=str, default=None)
+    parser.add_argument("--schema-path", type=str, default=None)
     args = parser.parse_args()
 
     if args.remote:

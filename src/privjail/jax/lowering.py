@@ -26,7 +26,7 @@ import jax.extend.core as jax_core
 import jax.numpy as jnp
 import numpy as np
 
-from ..array_base import SensitiveDimInt
+from .array_base import SensitiveDimInt
 from ..util import DPError
 from .call_batch import (
     InputValue,

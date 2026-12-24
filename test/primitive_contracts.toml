@@ -1,0 +1,2812 @@
+manifest_version = 3
+
+# Lean environment JSON is authoritative. Profiles describe narrow semantic
+# families; every member is explicit and every boundary still pins its exact
+# annotation kind, template, eval context, ownership, and AST review risks.
+
+[owner."PrivJail.Extractor.Python.Numeric"]
+backends = ["numpy", "representation", "stdlib"]
+contracts = ["exact_raw_api", "numerical_refinement", "preconditioned", "representation_bridge"]
+
+[owner."PrivJail.Extractor.Python.Runtime"]
+backends = ["project_runtime", "representation"]
+contracts = ["representation_bridge"]
+
+[owner."PrivJail.Raw.Numpy.Primitive"]
+backends = ["interop", "numpy", "representation"]
+contracts = ["exact_raw_api", "intentional_fused_boundary", "numerical_refinement", "preconditioned", "representation_bridge"]
+
+[owner."PrivJail.Raw.Pandas.Primitive"]
+backends = ["interop", "numpy", "pandas", "representation"]
+contracts = ["exact_raw_api", "intentional_fused_boundary", "numerical_refinement", "preconditioned", "representation_bridge"]
+
+[profile.binary64_bit_projection]
+contract = "exact_raw_api"
+coverage = "profile"
+exactness = "np.float64(value).view(np.uint64) returns the exact IEEE-754 bit pattern observable through Lean Float.toBits, including signed zero and Lean's canonical NaN representation; arbitrary external NaN payload identity is not a distinct Lean Float input."
+members = ["PrivJail.ScalarPrim.floatBitsExact"]
+
+[profile.binary64_power_of_two_scale]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "Residual trusted refinement: ScalarPrim.pow2NegNat trusts Python binary64 exponentiation and Float.ofBinaryScientific to select the same power of two when representable and the same positive-zero underflow class for large natural exponents."
+members = ["PrivJail.ScalarPrim.pow2NegNat"]
+
+[profile.dataframe_all_float_to_float64_ndarray]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "The first ncols DataFrame columns are all non-null float64 columns, every row has ncols cells, and pandas preserves row-major shape [len(df), ncols] in the copied float64 ndarray."
+precondition_evidence = ["guard:PrivJail.ProdDomain.allFloat"]
+members = ["PrivJail.RawDataFrame.toFloat64NDArray"]
+
+[profile.dataframe_all_int_to_int64_ndarray]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "The first ncols DataFrame columns are all non-null int64 columns, every row has ncols cells, and pandas preserves row-major shape [len(df), ncols] in the copied int64 ndarray."
+precondition_evidence = ["guard:PrivJail.ProdDomain.allInt"]
+members = ["PrivJail.RawDataFrame.toInt64NDArray"]
+
+[profile.dataframe_append_column_positionally]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "appendColumnByNameCore is a reviewed shallow-copy plus atomic insert boundary; appendColumnByName first truncates DataFrame and Series to equal length, inserts at the final position, permits duplicate names, and preserves surviving source index labels."
+precondition_evidence = ["guard:PrivJail.RawDataFrame.appendColumnByName"]
+members = ["PrivJail.RawDataFrame.appendColumnByNameCore"]
+
+[profile.dataframe_astype_int64]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "RawDataFrame.astypeInt64 receives non-nullable integer/count cells already known to fit int64; pandas converts every column to int64, preserving duplicate column labels, shape and index, while nullable missing cells are rejected upstream."
+precondition_evidence = ["guard:PrivJail.RawDataFrame.groupbySumByCol", "guard:PrivJail.RawSeries.crosstabStringColumns"]
+members = ["PrivJail.RawDataFrame.astypeInt64"]
+
+[profile.dataframe_column_labels]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "The DataFrame-to-list bridge exposes pandas column labels in order, preserving duplicates for the Lean string-column model."
+rationale = "DataFrameList owns the explicit list representation crossing; no rule or metadata logic is hidden in the list conversion."
+members = ["PrivJail.rawDataFrameColumnNames"]
+
+[profile.dataframe_columnwise_int64_sum]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "sumInt64Series receives an all-int64 DataFrame whose column sums fit signed int64; empty rows are admitted, and pandas columnwise sum returns one int64 value per duplicate-preserving column label with the same index and name as the Lean result."
+precondition_evidence = ["guard:PrivJail.sumDataFrameImpl"]
+members = ["PrivJail.RawDataFrame.sumInt64Series"]
+
+[profile.dataframe_dropna]
+contract = "exact_raw_api"
+coverage = "profile"
+exactness = "DataFrame.dropna() removes exactly rows containing a modeled pd.NA cell, preserves all columns and dtypes, and retains the corresponding explicit index labels; an implicit RangeIndex subset materializes when non-prefix."
+members = ["PrivJail.RawDataFrame.dropna"]
+
+[profile.dataframe_group_filter]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "groupbyGetGroup is the reviewed positional equality-and-row-selection terminal: an admitted in-range key column and target of its admitted dtype select exactly equal non-missing key cells in row order while preserving columns, dtypes, and source index; exposing the intermediate pandas mask would not correspond to the RawDataFrame result boundary."
+precondition_evidence = ["guard:PrivJail.RawDataFrame.groupbyGetGroupByCol"]
+members = ["PrivJail.RawDataFrame.groupbyGetGroup"]
+
+[profile.dataframe_groupby_head]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "groupbyHeadK is the reviewed GroupBy/selection terminal: an admitted in-range key column and valid rectangular DataFrame use pandas dropna=False grouping and per-group positional head(k), preserving columns, dtypes, source row order, and selected source index; a pandas GroupBy object has no stable Lean representation to expose between the two APIs."
+precondition_evidence = ["guard:PrivJail.headByUserDataFrameImpl"]
+members = ["PrivJail.RawDataFrame.groupbyHeadK"]
+
+[profile.dataframe_head_rows]
+contract = "exact_raw_api"
+coverage = "profile"
+exactness = "DataFrame headRows takes the same row prefix as pandas head(k), preserves columns and dtypes, retains prefix index labels, and keeps a canonical unnamed prefix RangeIndex as the Lean implicit-index sentinel."
+members = ["PrivJail.RawDataFrame.headRows"]
+
+[profile.dataframe_int64_row_sum]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "sumRowsInt64 requires a nonempty-column DataFrame and proof that every cell is int64; pandas sum(axis=1) then returns int64 row sums with the original index and name None, avoiding the empty-frame float64 result."
+precondition_evidence = ["erased:_hcells", "erased:_hcolumns"]
+members = ["PrivJail.RawDataFrame.sumRowsInt64"]
+
+[profile.dataframe_int64_square]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "squareInt multiplies one DataFrame by itself only after every cell is proved int64; identical axes avoid alignment ambiguity, pandas int64 multiplication matches Int64 wrap, and columns/index are preserved."
+precondition_evidence = ["erased:_hcells"]
+members = ["PrivJail.RawDataFrame.squareInt"]
+
+[profile.dataframe_observed_group_size]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "groupbySizeObserved is the reviewed GroupBy/size terminal: an admitted in-range positional key uses observed=True/sort=False and emits unique observed keys in first-occurrence order with int64 counts, including the modeled nullable/category behavior; a pandas GroupBy object has no stable Lean representation to expose before size()."
+precondition_evidence = ["guard:PrivJail.RawDataFrame.groupbySizeByCol"]
+members = ["PrivJail.RawDataFrame.groupbySizeObserved"]
+
+[profile.dataframe_observed_group_sum]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "groupbySumObserved is the reviewed positional-mask/groupby/sum terminal: an admitted in-range key selects a NumPy boolean mask over column positions, preserving duplicate non-key labels and excluding only the key position; remaining int64 columns produce first-observed group rows, int64 sums, and the group-key index without exposing an unstable GroupBy object."
+precondition_evidence = ["guard:PrivJail.RawDataFrame.groupbySumByCol"]
+members = ["PrivJail.RawDataFrame.groupbySumObserved"]
+
+[profile.dataframe_positional_column_selection]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "selectColumns receives only in-range positions; pandas iloc preserves requested order and duplicates exactly, retains all rows/index labels and each selected column dtype, matching Lean positional projection."
+precondition_evidence = ["guard:PrivJail.selectColumnsDataFrameImpl"]
+members = ["PrivJail.RawDataFrame.selectColumns"]
+
+[profile.dataframe_positional_mask]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "maskRowsBySeries is composed in Derived: it first truncates the DataFrame and bool Series positionally to equal length, then this core applies a positional iloc mask; reordered/mismatched labels are ignored and selected source index labels are preserved."
+precondition_evidence = ["guard:PrivJail.maskDataFrameImpl"]
+members = ["PrivJail.RawDataFrame.maskRowsBySeriesCore"]
+
+[profile.dataframe_reset_index]
+contract = "exact_raw_api"
+coverage = "profile"
+exactness = "reset_index(drop=True) preserves rows, columns and dtypes and replaces every explicit/implicit source index by the canonical unnamed zero-based RangeIndex represented as the Lean empty-index sentinel."
+members = ["PrivJail.RawDataFrame.resetIndex"]
+
+[profile.dataframe_row_count]
+contract = "exact_raw_api"
+coverage = "profile"
+exactness = "len(DataFrame) is the number of rows and equals RawDataFrame.rows.length independently of columns, labels, duplicates, or dtype."
+members = ["PrivJail.RawDataFrame.nrows"]
+
+[profile.dataframe_set_column_positionally]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "setColumnByIndexCore is a reviewed shallow-copy plus atomic isetitem boundary; setColumnByIndex first truncates DataFrame and Series to equal length, the index is positional rather than label-aligned, and admitted i selects one existing column even with duplicate labels."
+precondition_evidence = ["guard:PrivJail.RawDataFrame.setColumnByIndex"]
+members = ["PrivJail.RawDataFrame.setColumnByIndexCore"]
+
+[profile.dataframe_stable_int64_sort]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "sortValuesByInt64Targets receives in-range column targets selecting int64 columns; pandas stable sort uses the same lexicographic target order, preserves duplicate column labels and carries source index labels with rows."
+precondition_evidence = ["guard:PrivJail.sortValuesByNameDataFrameImpl"]
+members = ["PrivJail.RawDataFrame.sortValuesByInt64Targets"]
+
+[profile.dataframe_tail_rows]
+contract = "exact_raw_api"
+coverage = "profile"
+exactness = "DataFrame tailRows takes the same row suffix as pandas tail(k), preserves columns and dtypes, and carries the selected source index labels; a nonzero suffix of an implicit RangeIndex is materialized because it is not canonical zero-based."
+members = ["PrivJail.RawDataFrame.tailRows"]
+
+[profile.dataframe_two_key_group_size_grid]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "groupbySizeByCols2Terminal is the reviewed two-key GroupBy terminal; Derived separately materializes the public target product as a pandas MultiIndex, reindexes with zero fill, and renames the int64 result."
+precondition_evidence = ["guard:PrivJail.crosstabSeriesImpl"]
+members = ["PrivJail.RawDataFrame.groupbySizeByCols2Terminal"]
+
+[profile.dataframe_multiindex_product]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "The target product bridge maps the Lean tuple-shaped RawIndex model to pandas MultiIndex.from_product with the two source column names."
+rationale = "PandasRepresentation owns only the index representation crossing; category selection and zero-fill remain explicit Derived operations."
+members = ["PrivJail.RawIndex.multiIndexFromProduct"]
+
+[profile.series_unique_raw_index_reindex]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "reindexByRawIndex receives a non-nullable int64 Series with a unique source index from the observed two-key groupby terminal; the target MultiIndex may contain every public category pair and pandas fills absent pairs with int64 zero while preserving target order and index names."
+precondition_evidence = ["erased:_hunique", "guard:PrivJail.crosstabSeriesImpl"]
+members = ["PrivJail.RawSeries.reindexByRawIndex"]
+
+[profile.dataframe_typed_column_projection]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "Typed DataFrame column projection requires i within the column axis and the selected column's modeled dtype/nullability to match the declaration; iloc preserves row order, duplicate column labels, source index, and column name for Series results."
+precondition_evidence = ["guard:PrivJail.ProdDomain.checkDataFrame", "guard:PrivJail.colNameToIndex"]
+members = ["PrivJail.RawDataFrame.colBoolSeries", "PrivJail.RawDataFrame.colFloat64Series", "PrivJail.RawDataFrame.colInt64Series", "PrivJail.RawDataFrame.colNullableBoolSeries", "PrivJail.RawDataFrame.colNullableFloat64Series", "PrivJail.RawDataFrame.colNullableInt64Series", "PrivJail.RawDataFrame.colNullableStringSeries", "PrivJail.RawDataFrame.colNullableUInt64Series", "PrivJail.RawDataFrame.colStringSeries", "PrivJail.RawDataFrame.colUInt64Series"]
+
+[profile.dataframe_unique_columns_reindex]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "reindexColumnsByStrings receives the unique observed columns of a crosstab; pandas column reindex matches Lean first-column lookup, permits repeated target labels, fills missing int64 cells, and preserves row/index order."
+precondition_evidence = ["guard:PrivJail.RawSeries.crosstabStringColumns"]
+members = ["PrivJail.RawDataFrame.reindexColumnsByStrings"]
+
+[profile.dataframe_unique_index_row_reindex]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "reindexRowsByRawValues receives a DataFrame with unique observed/grouped index; pandas reindex therefore matches Lean first-index lookup, permits repeated requested targets, fills every missing cell with the scalar, and preserves columns/dtypes."
+precondition_evidence = ["guard:PrivJail.RawDataFrame.groupbySumByCol", "guard:PrivJail.RawSeries.crosstabStringColumns"]
+members = ["PrivJail.RawDataFrame.reindexRowsByRawValues"]
+
+[profile.float_bits_payload_erasure]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "Lean stores a float cell as its UInt64 IEEE payload while Python stores the same cell as a binary64 scalar; floatBits/floatOfBits erase only that model tag and are not used for bitwise equality."
+members = ["PrivJail.floatBits", "PrivJail.floatOfBits"]
+
+[profile.float_to_int64]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "ScalarPrim.floatToInt64 receives a finite binary64 value in signed-int64 range; Python int truncation and Lean Float.toInt64 agree on that admitted interval."
+precondition_evidence = ["guard:PrivJail.QuantizeCastGuard"]
+members = ["PrivJail.ScalarPrim.floatToInt64"]
+
+[profile.float_view_clip]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+precondition_evidence = ["guard:PrivJail.QuantizeFloatGuard"]
+rationale = "The explicit SeriesPositional boundary fuses the dense NumPy positional operation with list materialization to avoid pandas label alignment; no rule or metadata logic is hidden in the expression."
+members = ["PrivJail.SeriesPrim.clipFloatView"]
+
+[profile.float_view_scalar_multiply]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "The explicit SeriesPositional boundary fuses dense NumPy positional multiplication with list materialization so reordered labels cannot trigger pandas alignment."
+precondition_evidence = ["guard:PrivJail.QuantizeFloatGuard"]
+members = ["PrivJail.SeriesPrim.mulConstFloatView"]
+
+[profile.float_view_to_int64]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "The explicit SeriesPositional boundary contains only the positional cast and list materialization; range and integrality are supplied by the caller guard."
+precondition_evidence = ["guard:PrivJail.QuantizeCastGuard"]
+members = ["PrivJail.SeriesPrim.floatViewToInt64"]
+
+[profile.list_nat_product]
+contract = "exact_raw_api"
+coverage = "profile"
+exactness = "math.prod over nonnegative Python dimensions exactly equals List.natProd, including the empty product one, because Python integers are unbounded."
+members = ["List.natProd"]
+
+[profile.list_python_count_bridge]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "Extracted project list elements use Python equality compatible with their Lean BEq instances; materializing the supported sequence and calling list.count preserves element multiplicity and returns the same natural count."
+members = ["List.count"]
+
+[profile.list_python_prefix_bridge]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "Supported extracted list and immutable sequence representations implement nonnegative prefix slicing with Lean List.take semantics; the result remains the sequence representation consumed by the following extracted operation."
+members = ["List.take"]
+
+[profile.nat_bit_length]
+contract = "exact_raw_api"
+coverage = "profile"
+exactness = "Python int.bit_length returns zero for 0 and floor(log2(n))+1 otherwise, exactly matching ScalarPrim.natBitLength for arbitrary natural numbers."
+members = ["PrivJail.ScalarPrim.natBitLength"]
+
+[profile.natural_integer_sqrt]
+contract = "exact_raw_api"
+coverage = "profile"
+exactness = "math.isqrt on an arbitrary nonnegative Python integer is the exact floor square root and equals Nat.sqrt for all Nat inputs."
+members = ["PrivJail.ScalarPrim.natIsqrt"]
+
+[profile.scalar_nat_to_float64]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "Residual trusted refinement: ScalarPrim.natToFloat delegates natural-to-binary64 conversion to Python float and trusts its round-to-nearest-even result to match Lean Nat.toFloat; integer exactness is claimed only where callers separately establish the binary64 exact-integer envelope."
+members = ["PrivJail.ScalarPrim.natToFloat"]
+
+[profile.ndarray_axis0_int64_sum]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "sumColumnsInt64 receives a valid rank-at-least-one int64 ndarray; numpy axis-0 int64 reduction has the same output shape and two's-complement cell sums as the Lean fold, while the rank-zero AxisError branch is excluded."
+precondition_evidence = ["guard:PrivJail.sumRowsL1NDArrayImpl", "guard:PrivJail.sumRowsL2NDArrayImpl"]
+members = ["PrivJail.RawNDArray.sumColumnsInt64"]
+
+[profile.ndarray_axis1_concat]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "concatAxis1Float receives rank-2 float64 arrays with equal row counts; numpy concatenates each row's cells in left/right order, preserves dtype, and yields the modeled summed axis-one width."
+precondition_evidence = ["guard:PrivJail.concatAxis1Float64NDArrayImpl"]
+members = ["PrivJail.RawNDArray.concatAxis1Float"]
+
+[profile.ndarray_const_int_floor_div_rows]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "floorDivConstRowsInt receives mathematical Int cells in signed-int64 range and, through rowFloorSqrtIntExecStepMid, the only extracted scalar denominator is positive constant 2; numpy cannot raise scalar OverflowError and equals Lean Int.fdiv."
+rationale = "The single floor_divide ufunc uses its public scalar nonzero test to initialize and mask an explicit zero output; the comparison and ufunc call are reviewed together as NumPy's totalized out/where boundary."
+precondition_evidence = ["guard:PrivJail.RawNDArray.NativeL1RowsFit", "guard:PrivJail.RawNDArray.NativeL2NormalizeRowsFit", "guard:PrivJail.RawNDArray.NativeL2RowsFit", "guard:PrivJail.RawNDArray.rowFloorSqrtIntExecStepMid"]
+members = ["PrivJail.RawNDArray.floorDivConstRowsInt"]
+
+[profile.ndarray_float_absolute]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "Residual trusted refinement: numpy absolute is trusted to match Lean Float.abs for finite values, infinities, and signed zero while preserving shape; NaN remains NaN but payload/sign identity is not claimed."
+members = ["PrivJail.RawNDArray.absFloat"]
+
+[profile.ndarray_float_by_row_keepdims]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "rowBroadcastKeepdimsFloatNDArrayResult admits aligned [record,D] and [record,1] float64 arrays; numpy broadcasting matches the Lean row mapping, and subtraction/division is trusted for binary64 value, NaN, infinity and signed-zero observables."
+rationale = "The division member uses NumPy divide with a copied left operand as out and a nonzero denominator mask, making the reference fallback behavior one warning-free reviewed boundary; the subtraction member remains a single operator."
+precondition_evidence = ["guard:PrivJail.rowBroadcastKeepdimsFloatNDArrayResult"]
+members = ["PrivJail.RawNDArray.divByRowsKeepdimsFloat", "PrivJail.RawNDArray.subByRowsKeepdimsFloat"]
+
+[profile.ndarray_float_clip]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "RawNDArray.clipFloat receives a float64 ndarray and ordered finite scalar bounds; numpy clip selects/clamps cellwise without changing shape or dtype and agrees with Lean on finite admitted cells."
+precondition_evidence = ["guard:PrivJail.ClipFloatNDGuard"]
+members = ["PrivJail.RawNDArray.clipFloat"]
+
+[profile.ndarray_float_exponential]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "Residual trusted refinement: numpy exp and Lean Float.exp are separate libm implementations; the contract compares NaN/infinity/underflow class and binary64 result values but does not assert identical NaN payloads or last-bit results for every finite input."
+members = ["PrivJail.RawNDArray.expFloat"]
+
+[profile.ndarray_float_finiteness]
+contract = "exact_raw_api"
+coverage = "profile"
+exactness = "np.isfinite returns one bool per float64 cell with the same finite/NaN/infinity classification as Float.isFinite and preserves ndarray shape."
+members = ["PrivJail.RawNDArray.isFiniteFloat"]
+
+[profile.ndarray_float_floor]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "Residual trusted refinement: numpy floor is trusted to match Lean Float.floor per cell and preserve shape for finite values and infinities; both expose NaN as NaN but payload identity is not claimed."
+members = ["PrivJail.RawNDArray.floorFloat"]
+
+[profile.ndarray_float_matrix_multiply]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "matMulRowsFloat receives rank/inner-dimension-compatible float64 operands; numpy @ has the Lean output shape and refines real matrix multiplication through backend-dependent binary64 multiply-accumulate order. Bitwise equality across BLAS implementations is not claimed."
+precondition_evidence = ["guard:PrivJail.matMulFloat64NDArrayImpl"]
+members = ["PrivJail.RawNDArray.matMulRowsFloat"]
+
+[profile.ndarray_float_max_total]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "RawNDArray.maxFloatCells is an explicit ndarray-to-Python-float reduction: ndarray.max(initial=-inf) makes empty input total, numpy selects NaN/infinity/signed-zero results, and float normalizes the numpy scalar. Lean matches those observables but canonicalizes NaN payloads, so payload identity is not claimed."
+members = ["PrivJail.RawNDArray.maxFloatCells"]
+
+[profile.ndarray_float_maximum_scalar]
+contract = "exact_raw_api"
+coverage = "profile"
+exactness = "np.maximum and the Lean cell rule select the source operand when it is NaN, otherwise the scalar when it is NaN, give positive zero precedence for mixed signed-zero operands, and otherwise select the same ordered maximum while preserving shape and float64 dtype."
+members = ["PrivJail.RawNDArray.maxConstFloat"]
+
+[profile.ndarray_float_mul_to_int64]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "mulScalarFloatToInt64 receives finite products already integral and within signed-int64 range; numpy unsafe multiply into int64 then equals Lean Float.toInt64 per cell and preserves shape."
+precondition_evidence = ["guard:PrivJail.QuantizeCastGuard"]
+members = ["PrivJail.RawNDArray.mulScalarFloatToInt64"]
+
+[profile.ndarray_float_positive_row_broadcast_divide]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "divByPositiveRowsFloat constructs a [rows,1,...] denominator from one value per leading row; numpy divide updates exactly positive-denominator rows, preserves the left shape, and is trusted against Lean Float division on binary64/NaN/infinity/signed-zero observables."
+rationale = "The NumPy divide call and its positive-denominator mask jointly implement the primitive's explicit out/where semantics; separating the mask would no longer audit the lazy inactive-row behavior at this boundary."
+precondition_evidence = ["guard:PrivJail.RawNDArray.divByPositiveRowsFloat"]
+members = ["PrivJail.RawNDArray.divBroadcastPositiveFloat"]
+
+[profile.ndarray_float_rank3_broadcast_multiply]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "broadcastMulRank3NDArrayResult admits complementary [record,D,1] and [record,1,M] shapes with aligned records; numpy broadcasting has the Lean row-major [record,D,M] order and is trusted for IEEE binary64 value/NaN/infinity/signed-zero observables."
+precondition_evidence = ["guard:PrivJail.broadcastMulRank3NDArrayResult"]
+members = ["PrivJail.RawNDArray.broadcastMulRank3"]
+
+[profile.ndarray_float_row_broadcast_subtract]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "subByRowsFloat constructs a [rows,1,...] offset from one value per leading row; numpy subtraction preserves the left shape and is trusted against Lean Float subtraction for binary64 value, infinity, signed-zero and NaN observables without payload identity."
+precondition_evidence = ["guard:PrivJail.RawNDArray.subByRowsFloat"]
+members = ["PrivJail.RawNDArray.subBroadcastFloat"]
+
+[profile.ndarray_float_row_broadcast_where]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "whereRowsGtConstFloat constructs a bool [rows,1,...] condition aligned with equally shaped float branches; numpy where selects exactly the Lean branch cell in every broadcast row and preserves float64 dtype and branch shape."
+precondition_evidence = ["guard:PrivJail.RawNDArray.whereRowsGtConstFloat"]
+members = ["PrivJail.RawNDArray.whereBroadcastFloat"]
+
+[profile.ndarray_float_row_keepdims_sum]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "sumRowsKeepdimsFloat64NDArrayImpl admits rank-two float64 rows, including width zero; numpy axis-one sum produces [rows,1] and is trusted against the Lean per-row fold for binary64 result, NaN/infinity and signed-zero observables despite reduction-order differences."
+precondition_evidence = ["guard:PrivJail.sumRowsKeepdimsFloat64NDArrayImpl"]
+members = ["PrivJail.RawNDArray.rowSumsKeepdimsFloat"]
+
+[profile.ndarray_float_row_max_reduction]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "rowMaxsFloat flattens records and maxRowsKeepdimsFloat64NDArrayImpl admits nonempty rank-two rows; numpy max(initial=-inf) preserves row count, returns one value per row, and is trusted for NaN/infinity/signed-zero selection without NaN payload identity."
+precondition_evidence = ["guard:PrivJail.RawNDArray.rowMaxsFloat", "guard:PrivJail.maxRowsKeepdimsFloat64NDArrayImpl"]
+members = ["PrivJail.RawNDArray.maxRowsFloat", "PrivJail.RawNDArray.rowMaxsKeepdimsFloat"]
+
+[profile.ndarray_float_row_sqrt]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "rowL2NormsFloat and rowFloorSqrtIntSeed supply one-dimensional nonnegative square sums or integer-derived values; numpy sqrt preserves row shape and is trusted to match Lean Float.sqrt on binary64/NaN/infinity observables without requiring identical NaN payloads."
+precondition_evidence = ["guard:PrivJail.RawNDArray.rowFloorSqrtIntSeed", "guard:PrivJail.RawNDArray.rowL2NormsFloat"]
+members = ["PrivJail.RawNDArray.sqrtRowsFloat"]
+
+[profile.ndarray_float_rows_int_cast]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "castRowsFloatToInt receives finite truncated values within signed-int64 range; numpy astype(int64) and Lean Float.toInt agree and preserve row-array shape."
+precondition_evidence = ["guard:PrivJail.RawNDArray.NativeL1RowsFit", "guard:PrivJail.RawNDArray.NativeL2NormalizeRowsFit", "guard:PrivJail.RawNDArray.NativeL2RowsFit", "guard:PrivJail.RawNDArray.rowFloorSqrtIntExec"]
+members = ["PrivJail.RawNDArray.castRowsFloatToInt"]
+
+[profile.ndarray_float_same_shape_elementwise]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "subFloat64NDArrayImpl and mulFloat64NDArrayImpl admit matching public shape/alignment metadata whose soundness yields equal raw shapes; numpy then follows Lean zip order with no label alignment and is trusted for IEEE binary64 value/NaN/infinity/signed-zero observables."
+precondition_evidence = ["guard:PrivJail.mulFloat64NDArrayImpl", "guard:PrivJail.subFloat64NDArrayImpl"]
+members = ["PrivJail.RawNDArray.mulFloat", "PrivJail.RawNDArray.subFloat"]
+
+[profile.ndarray_float_scalar_add_subtract_multiply]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "Residual trusted refinement: numpy scalar add/subtract/multiply is trusted to execute the corresponding IEEE-754 binary64 operation per cell while preserving ndarray shape; finite values, infinities, and signed zero are observable, while NaN payload identity is not."
+members = ["PrivJail.RawNDArray.addConstFloat", "PrivJail.RawNDArray.mulConstFloat", "PrivJail.RawNDArray.subConstFloat"]
+
+[profile.ndarray_float_scalar_multiply_divide]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "Residual trusted refinement: numpy scalar multiply/divide is trusted to expose the same IEEE-754 finite, infinity, NaN, and signed-zero result as Lean Float per cell while preserving shape; NaN payload identity is not claimed."
+members = ["PrivJail.RawNDArray.divScalarFloat", "PrivJail.RawNDArray.mulScalarFloat"]
+
+[profile.ndarray_float_square]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "Residual trusted refinement: numpy square is trusted to match Lean Float multiplication per cell for finite values, overflow class, infinities, and signed zero while preserving shape; NaN payload identity is not claimed."
+members = ["PrivJail.RawNDArray.squareFloat"]
+
+[profile.ndarray_float_sum_reduction]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "RawNDArray.sumFloatCells is an explicit ndarray-to-Python-float reduction: ndarray.sum consumes the float64 cells and float normalizes the numpy scalar. NumPy and the Lean fold may use different reduction order; parity covers the resulting binary64 value, NaN/infinity class, and signed zero without claiming NaN payload identity."
+members = ["PrivJail.RawNDArray.sumFloatCells"]
+
+[profile.ndarray_float_threshold]
+contract = "exact_raw_api"
+coverage = "profile"
+exactness = "gtConstFloat and gtConstRowsFloat use IEEE ordered greater-than, which is false for either NaN and treats signed zeros equal; numpy materializes the same bool or exact 1.0/0.0 value per cell while preserving shape."
+rationale = "gtConstFloat is the compound member: the comparison feeds one np.where call to materialize an exact float64 indicator; gtConstRowsFloat remains the reusable single comparison boundary."
+members = ["PrivJail.RawNDArray.gtConstFloat", "PrivJail.RawNDArray.gtConstRowsFloat"]
+
+[profile.ndarray_float_where]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "whereFloatConstElse receives broadcast-compatible bool and float64 arrays; np.where selects source/constant cells with the same broadcasted shape and float64 dtype as the Lean admitted shape composition."
+precondition_evidence = ["guard:PrivJail.RawNDArray.Valid", "guard:PrivJail.sanitizeFloat64NDArrayImpl"]
+members = ["PrivJail.RawNDArray.whereFloatConstElse"]
+
+[profile.ndarray_gather_rows]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "gatherRows receives a valid rank-at-least-one ndarray and an index array whose every UInt64 value is below the source row count and native index range; numpy advanced indexing preserves requested order/duplicates, suffix shape and dtype."
+precondition_evidence = ["guard:PrivJail.gatherPublicFloat64NDArrayImpl"]
+members = ["PrivJail.RawNDArray.gatherRows"]
+
+[profile.ndarray_histogramdd_int64]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "histogramDDInt64 intentionally fuses np.histogramdd's float64 count production with the final int64 cast so its Lean RawNDArray Int64 type matches the emitted ndarray. The sole admitted entry requires rank-2 int64 samples, strictly increasing signed-int64 edges bounded by 2^53, and maxRecords N <= 2^53; therefore every count is an exact binary64 integer and also fits signed int64. Out-of-range rows are ignored, NumPy's final-edge inclusion matches the Lean bin model, and output shape is each edge length minus one."
+precondition_evidence = ["guard:PrivJail.HistogramDDInt64NativeFit", "guard:PrivJail.RawNDArray.histogramDDInt64Admitted", "guard:PrivJail.strictIncreasingIntList"]
+members = ["PrivJail.RawNDArray.histogramDDInt64"]
+
+[profile.ndarray_int64_broadcast_floor_div]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "The numerator/denominator int64 arrays have the caller-proved broadcast shape; numpy floor_divide matches Int.fdiv for signed cells, writes zero at zero denominators, and returns the modeled native int64 shape without label semantics."
+rationale = "The nonzero comparison is the where mask of the same floor_divide ufunc and the zero out buffer defines the primitive's totalized denominator-zero result."
+precondition_evidence = ["guard:PrivJail.RawNDArray.NativeL1RowsFit", "guard:PrivJail.RawNDArray.NativeL2NormalizeRowsFit", "guard:PrivJail.RawNDArray.NativeL2RowsFit"]
+members = ["PrivJail.RawNDArray.floorDivBroadcastInt64"]
+
+[profile.ndarray_int64_broadcast_where]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "whereBroadcastInt64 receives bool and int64 operands with caller-proved broadcast compatibility; np.where selects the same cells and yields the modeled broadcast shape and native int64 dtype."
+precondition_evidence = ["guard:PrivJail.RawNDArray.NativeL1RowsFit", "guard:PrivJail.RawNDArray.NativeL2NormalizeRowsFit", "guard:PrivJail.RawNDArray.NativeL2RowsFit"]
+members = ["PrivJail.RawNDArray.whereBroadcastInt64"]
+
+[profile.ndarray_int64_clip]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "clipInt64Cells receives ordered Int64 bounds and a native int64 ndarray; numpy clip matches Lean inclusive Int64 selection and preserves shape/dtype."
+precondition_evidence = ["guard:PrivJail.int64NatGuardOk"]
+members = ["PrivJail.RawNDArray.clipInt64Cells"]
+
+[profile.ndarray_int64_lattice_matmul]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "matMulInt64Lattice is the reviewed cast/matmul/cast boundary; admitted lattice operands have compatible rank-2 shapes and exact/range-bounded products so float64 accumulation is integral and in signed-int64 range before the final cast."
+precondition_evidence = ["guard:PrivJail.matMulInt64LatticeNDArrayImpl"]
+members = ["PrivJail.RawNDArray.matMulInt64Lattice"]
+
+[profile.ndarray_int64_positive_scalar_floor_div]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "floorDivScalarPositiveFloorInt64 receives 0 < D <= Int64.max; numpy accepts the Python Nat scalar without promotion/OverflowError and floor division equals Lean Euclidean division on each native int64 cell."
+precondition_evidence = ["guard:PrivJail.RawNDArray.NativeL1RowsFit", "guard:PrivJail.RawNDArray.NativeL2NormalizeRowsFit", "guard:PrivJail.RawNDArray.NativeL2RowsFit", "guard:PrivJail.int64NatGuardOk"]
+members = ["PrivJail.RawNDArray.floorDivScalarPositiveFloorInt64"]
+
+[profile.ndarray_int64_scalar_floor_div]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "floorDivScalarIntInt64 receives a Python Int denominator within signed-int64 range and native int64 cells; numpy floor_divide equals Int.fdiv for both signs, explicitly writes zero for denominator zero, and wraps min/-1 like Int64.ofInt."
+rationale = "The scalar nonzero comparison controls the where option of the same floor_divide call, whose explicit zero out buffer is part of this totalized primitive contract."
+precondition_evidence = ["guard:PrivJail.RawNDArray.NativeL1RowsFit", "guard:PrivJail.RawNDArray.NativeL2NormalizeRowsFit", "guard:PrivJail.RawNDArray.NativeL2RowsFit"]
+members = ["PrivJail.RawNDArray.floorDivScalarIntInt64"]
+
+[profile.ndarray_int64_scalar_multiply_fit]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "mulScalarIntInt64 receives a Python Int scalar in signed-int64 range and every cell product fits signed int64; numpy keeps int64 dtype and equals Int64.ofInt without object promotion or overflow discrepancy."
+precondition_evidence = ["guard:PrivJail.RawNDArray.NativeL1RowsFit", "guard:PrivJail.RawNDArray.NativeL2NormalizeRowsFit", "guard:PrivJail.RawNDArray.NativeL2RowsFit", "guard:PrivJail.subScaledPublicAggNDArrayImpl"]
+members = ["PrivJail.RawNDArray.mulScalarIntInt64"]
+
+[profile.ndarray_int64_sum_fit]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "RawNDArray.sumIntCells is an explicit ndarray-to-Python-int reduction. Its admitted callers prove the mathematical sum fits signed int64, so ndarray.sum cannot wrap; int then widens the native numpy scalar and equals the Lean unbounded Int fold."
+precondition_evidence = ["guard:PrivJail.RawNDArray.NativeL1RowsFit", "guard:PrivJail.RawNDArray.NativeL2NormalizeRowsFit", "guard:PrivJail.RawNDArray.NativeL2RowsFit"]
+members = ["PrivJail.RawNDArray.sumIntCells"]
+
+[profile.ndarray_int64_to_float64]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "Residual trusted refinement: castInt64ToFloat64 trusts numpy astype(float64) and Lean Float.ofInt to choose the same nearest-even binary64 value for every signed-int64 cell and preserve shape; exact integer recovery above 2^53 is not claimed."
+members = ["PrivJail.RawNDArray.castInt64ToFloat64"]
+
+[profile.ndarray_int64_to_uint64]
+contract = "exact_raw_api"
+coverage = "profile"
+exactness = "numpy astype(uint64) and Lean Int64.toUInt64 use the same modulo-2^64 bit reinterpretation for every int64 cell and preserve ndarray shape."
+members = ["PrivJail.RawNDArray.castInt64ToUInt64"]
+
+[profile.ndarray_int64_unary]
+contract = "exact_raw_api"
+coverage = "profile"
+exactness = "numpy absolute/sign/square on native int64 cells has the same two's-complement Int64 result per cell, including min-value wrap where applicable, and preserves ndarray shape/dtype."
+members = ["PrivJail.RawNDArray.absInt64", "PrivJail.RawNDArray.signInt64", "PrivJail.RawNDArray.squareInt64"]
+
+[profile.ndarray_list_int64_representation]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "The admitted Lean List Int contains only signed-int64 values; one np.asarray(..., dtype='int64') call constructs a rank-one native int64 ndarray in list order, including shape [0] for the empty list, exactly matching the Int64.ofInt buffer model. Values outside that envelope may raise OverflowError and are not admitted."
+precondition_evidence = ["guard:PrivJail.subScaledPublicAggNDArrayImpl"]
+members = ["PrivJail.NDArrayListPrim.int64FromIntList"]
+
+[profile.ndarray_int_rows_float_cast]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "castRowsIntToFloat receives mathematical Int cells within the caller's exact binary64 envelope and native-int64 runtime range; numpy astype(float64) preserves shape and equals the Lean Float conversion."
+precondition_evidence = ["guard:PrivJail.RawNDArray.NativeL1RowsFit", "guard:PrivJail.RawNDArray.NativeL2NormalizeRowsFit", "guard:PrivJail.RawNDArray.NativeL2RowsFit", "guard:PrivJail.RawNDArray.rowFloorSqrtIntExec"]
+members = ["PrivJail.RawNDArray.castRowsIntToFloat"]
+
+[profile.ndarray_lattice_bound_projection]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "The Lean provenance option is represented by the corresponding runtime lattice provenance field; projection changes neither ndarray values nor bound payload."
+members = ["PrivJail.NDArrayFloat64LatticeProvenance.l1Bound?", "PrivJail.NDArrayFloat64LatticeProvenance.l2Bound?", "PrivJail.NDArrayFloat64LatticeProvenance.linfBound?"]
+
+[profile.ndarray_native_int_row_algorithm]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "These row-floor-sqrt primitives operate on equal/broadcast-compatible arrays whose mathematical Int cells and every intermediate fit signed int64. The public admitted entries supply the fit premises; their derived row construction supplies equal row shapes, while binary public entries reject unequal pshape/alignment before NumPy execution. NumPy then matches Lean pointwise/zip semantics, bool dtype, totalized division, and row shape without overflow or alignment errors."
+rationale = "floorDivRowsInt is the sole compound member: its denominator comparison, zero output and floor_divide where mask are one reviewed totalized ufunc boundary; the other members each remain one NumPy operation."
+precondition_evidence = ["guard:PrivJail.RawNDArray.NativeL1RowsFit", "guard:PrivJail.RawNDArray.NativeL2NormalizeRowsFit", "guard:PrivJail.RawNDArray.NativeL2RowsFit", "guard:PrivJail.RawNDArray.rowFloorSqrtIntExec", "guard:PrivJail.RawNDArrayValue.l1ClipRowsInt64Admitted", "guard:PrivJail.RawNDArrayValue.l2NormalizeRowsInt64Admitted"]
+members = ["PrivJail.RawNDArray.addConstRowsInt", "PrivJail.RawNDArray.addRowsInt", "PrivJail.RawNDArray.andRowsBool", "PrivJail.RawNDArray.boolToIntRows", "PrivJail.RawNDArray.floorDivRowsInt", "PrivJail.RawNDArray.gtConstRowsInt", "PrivJail.RawNDArray.leConstRowsInt", "PrivJail.RawNDArray.leRowsInt", "PrivJail.RawNDArray.ltRowsInt", "PrivJail.RawNDArray.maxConstRowsInt", "PrivJail.RawNDArray.mulRowsInt", "PrivJail.RawNDArray.orRowsBool", "PrivJail.RawNDArray.subConstRowsInt", "PrivJail.RawNDArray.whereRowsInt"]
+
+[profile.ndarray_native_int_full_like]
+contract = "preconditioned"
+coverage = "boundary"
+preconditions = "constLikeRowsInt requires a scalar in signed-int64 range and an admitted native int64 ndarray; its extracted callers pass 0 or 4294967295. One np.full_like call preserves the complete input shape (including empty axes), returns int64 dtype, and fills every cell with the Lean scalar without object promotion."
+precondition_evidence = ["guard:PrivJail.RawNDArray.NativeL1RowsFit", "guard:PrivJail.RawNDArray.NativeL2NormalizeRowsFit", "guard:PrivJail.RawNDArray.NativeL2RowsFit", "guard:PrivJail.RawNDArray.rowFloorSqrtIntExec"]
+members = ["PrivJail.RawNDArray.constLikeRowsInt"]
+
+[profile.ndarray_positive_broadcast_floor_div]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "The caller proves broadcast compatibility and strictly positive signed-int64 denominators; numpy floor division equals Lean floor division, and where variants update exactly the true mask positions while preserving the explicit else array when supplied."
+precondition_evidence = ["guard:PrivJail.RawNDArray.NativeL1RowsFit", "guard:PrivJail.RawNDArray.NativeL2NormalizeRowsFit", "guard:PrivJail.RawNDArray.NativeL2RowsFit"]
+members = ["PrivJail.RawNDArray.floorDivBroadcastPositiveFloorWhereElseInt64", "PrivJail.RawNDArray.floorDivBroadcastPositiveFloorWhereInt64", "PrivJail.RawNDArray.floorDivBroadcastPositiveInt64"]
+
+[profile.ndarray_rank2_float_row_sum]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "rowL1NormsFloat, rowL2NormsFloat, and rowSumsFloat first flatten to rank two; numpy axis-1 sum preserves row count and is trusted against the Lean per-row fold for binary64 result/NaN/infinity/signed-zero observables despite possible reduction-order differences."
+precondition_evidence = ["guard:PrivJail.RawNDArray.rowL1NormsFloat", "guard:PrivJail.RawNDArray.rowL2NormsFloat", "guard:PrivJail.RawNDArray.rowSumsFloat"]
+members = ["PrivJail.RawNDArray.sumRowsFloat"]
+
+[profile.ndarray_rank2_int64_row_reduction]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "sumRowsInt64/rowSelfDotInt64 receive a valid rank-2 native int64 array; axis-1 output length is row count and int64 reduction/multiplication follows Lean Int64 wrap under the native-fit envelope."
+precondition_evidence = ["guard:PrivJail.RawNDArray.NativeL1RowsFit", "guard:PrivJail.RawNDArray.NativeL2NormalizeRowsFit", "guard:PrivJail.RawNDArray.NativeL2RowsFit"]
+members = ["PrivJail.RawNDArray.rowSelfDotInt64", "PrivJail.RawNDArray.sumRowsInt64"]
+
+[profile.ndarray_runtime_validity]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "A numpy ndarray always has size equal to the product of its concrete shape, so validBool is the executable representation check for the Lean flat-buffer length/shape invariant without reading ndarray.data."
+rationale = "This representation check deliberately combines NumPy's size/shape observations with Python's exact integer product and equality; it is not presented as a raw NumPy arithmetic primitive."
+members = ["PrivJail.RawNDArray.validBool"]
+
+[profile.ndarray_scalar_bool_all]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "RawNDArray.allRowsBool is an explicit ndarray-to-Python-bool endpoint: np.asarray preserves the bool array, ndarray.all reduces every cell with true as the empty identity, and item normalizes the numpy bool scalar to the Lean Bool representation."
+members = ["PrivJail.RawNDArray.allRowsBool"]
+
+[profile.ndarray_scalar_exact_l1]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "NDArrayScalarPrim.l1NormInt64Exact is one reviewed ndarray-to-scalar traversal and reduction: np.asarray fixes native int64 input, flat visits row-major cells, int widens each signed cell before abs, and Python sum is exact for empty input, Int64.min, and totals above 2^63 without constructing an object-dtype ndarray."
+members = ["PrivJail.NDArrayScalarPrim.l1NormInt64Exact"]
+
+[profile.ndarray_same_shape_int64_multiply]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "The two native int64 operands have identical valid shapes; numpy elementwise multiplication therefore has Lean zipWith cell order/length and int64 wrap semantics rather than broadcasting or shape errors."
+precondition_evidence = ["guard:PrivJail.RawNDArray.NativeL1RowsFit", "guard:PrivJail.RawNDArray.NativeL2NormalizeRowsFit", "guard:PrivJail.RawNDArray.NativeL2RowsFit"]
+members = ["PrivJail.RawNDArray.mulElementwiseInt64", "PrivJail.RawNDArray.mulElementwiseRowsInt64"]
+
+[profile.ndarray_same_shape_int64_subtract]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "subElementwiseInt64 receives valid native int64 operands with identical shapes; numpy subtraction therefore visits the same row-major cells as Lean zipWith, preserves the left shape, and has the same two's-complement Int64 result for every residual."
+precondition_evidence = ["guard:PrivJail.subScaledPublicAggNDArrayImpl"]
+members = ["PrivJail.RawNDArray.subElementwiseInt64"]
+
+[profile.ndarray_same_size_reshape]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "RawNDArray.reshape receives a valid ndarray and a Python list of natural dimensions whose product equals source size; numpy accepts that list directly as its shape argument, preserves row-major flat cells and dtype, and realizes the Lean metadata-only reshape without ValueError."
+precondition_evidence = ["guard:PrivJail.RawNDArray.Valid", "guard:PrivJail.reshapeNDArrayImpl", "guard:PrivJail.subScaledPublicAggNDArrayImpl"]
+members = ["PrivJail.RawNDArray.reshape"]
+
+[profile.ndarray_shape_getd_projection]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "RawNDArrayValue.shapeAtGetD reads the runtime ndarray shape at the requested natural index and returns zero exactly when the index is outside the shape tuple."
+members = ["PrivJail.RawNDArrayValue.shapeAtGetD"]
+
+[profile.ndarray_shape_projection]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "RawNDArray.shape is represented by the runtime numpy shape tuple; dimension order and zero-size axes are preserved and consumed as a Lean list of natural dimensions."
+members = ["PrivJail.RawNDArray.shape"]
+
+[profile.ndarray_shape_tail_product_projection]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "RawNDArrayValue.shapeTailNatProd multiplies runtime dimensions after axis zero; math.prod gives one for the empty tail, matching List.natProd."
+members = ["PrivJail.RawNDArrayValue.shapeTailNatProd"]
+
+[profile.ndarray_swap_axes_01]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "swapAxes01 receives a valid rank-at-least-two ndarray; np.swapaxes exchanges exactly axes zero and one, preserves dtype/cells, and has the same permuted shape as the Lean transpose model."
+precondition_evidence = ["guard:PrivJail.transposeNDArrayImpl"]
+members = ["PrivJail.RawNDArray.swapAxes01"]
+
+[profile.ndarray_uint64_bounded_upper_clip]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "clipUInt64UpperBounded receives the erased proof upper < UInt64.size, so the Python Nat scalar is representable as uint64. One np.clip call computes min(cell, upper) on native uint64 cells and preserves shape/dtype; the Derived public wrapper handles larger bounds as identity before crossing this boundary."
+precondition_evidence = ["erased:_hupper"]
+members = ["PrivJail.RawNDArray.clipUInt64UpperBounded"]
+
+[profile.ndarray_value_reshape_bridge]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "RawNDArrayValue reshape changes only shape metadata and preserves dtype and row-major cells; admitted callers prove the target dimension product equals the source size before numpy reshape."
+precondition_evidence = ["guard:PrivJail.RawNDArrayValue.reshape_valid", "guard:PrivJail.reshapeNDArrayImpl"]
+rationale = "The generator expression converts each Lean Nat shape dimension to a Python int before the single numpy reshape call; it does not traverse or transform ndarray cells."
+members = ["PrivJail.RawNDArrayValue.reshape", "PrivJail.RawNDArrayValue.reshapeTo"]
+
+[profile.ndarray_value_rank_projection]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "RawNDArrayValue.rankAtLeast2 observes only whether the concrete numpy shape tuple has at least two dimensions; the runtime ndarray dtype already represents the erased Lean union tag."
+members = ["PrivJail.RawNDArrayValue.rankAtLeast2"]
+
+[profile.ndarray_value_typed_view_erasure]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "The RawNDArrayValue dtype constructor already determines the numpy dtype, so the Lean typed projection erases to the same ndarray object without changing shape, dtype, or cells."
+members = ["PrivJail.RawNDArrayValue.toFloat64", "PrivJail.RawNDArrayValue.toInt64", "PrivJail.RawNDArrayValue.toUInt64"]
+
+[profile.pandas_missing_value]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "RawValue.missing is represented by pandas pd.NA, the singleton used by nullable Series/DataFrame cells and recognized by dropna/value_counts."
+members = ["PrivJail.RawValue.missing"]
+
+[profile.private_ndarray_storage_projection]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "PrivNDArrayStorage.value returns the stored raw value for plain storage. For lattice float64 storage it lazily materializes and caches raw.astype(float64) * 2^-k, exactly the derived cast-and-dyadic-scale view represented by the Lean definition."
+members = ["PrivJail.PrivNDArrayStorage.value"]
+
+[profile.private_ndarray_storage_reshape]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "PrivNDArrayStorage.reshape preserves the storage variant and provenance while applying the admitted same-size runtime ndarray reshape."
+precondition_evidence = ["guard:PrivJail.reshapeNDArrayImpl"]
+members = ["PrivJail.PrivNDArrayStorage.reshape"]
+
+[profile.private_ndarray_storage_swap_axes]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "PrivNDArrayStorage.swapAxes01 delegates to the immutable runtime storage wrapper so plain storage swaps the numpy value and lattice storage swaps the int64 witness while preserving dyadic provenance."
+members = ["PrivJail.PrivNDArrayStorage.swapAxes01"]
+
+[profile.raw_series_object_cells]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "RawSeries.toRawValues exposes pandas cells in positional order as Python scalars/pd.NA; dtype tags are intentionally erased while index and name are not part of the returned list."
+members = ["PrivJail.RawSeries.toRawValues"]
+
+[profile.raw_series_values_payload_erasure]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "A matching RawSeriesValues constructor is represented by the pandas extension-array payload itself; the typed Lean list projection erases the tag without changing order or cells."
+members = ["PrivJail.RawSeriesValues.toBoolList", "PrivJail.RawSeriesValues.toFloat64List", "PrivJail.RawSeriesValues.toInt64List", "PrivJail.RawSeriesValues.toStringList", "PrivJail.RawSeriesValues.toUInt64List"]
+
+[profile.runtime_float_domain_constructor]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "Under ClipFloatGuard, FloatDomain.interval maps ordered finite Lean Float bounds to runtime floatInterval fields lo, hi, categories=None, and nullable=False; the runtime constructor rejects values outside that reviewed precondition."
+precondition_evidence = ["guard:PrivJail.ClipFloatGuard"]
+members = ["PrivJail.FloatDomain.interval"]
+
+[profile.runtime_int_domain_constructor]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "IntDomain.interval maps the proved ordered Lean bounds to the runtime interval constructor fields lo, hi, categories=None, and nullable=False."
+members = ["PrivJail.IntDomain.interval"]
+
+[profile.runtime_optional_int_bound]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "The runtime domain stores an absent bound as None; the template maps it to none() and a present Python integer to some(value), exactly representing Lean Option Int."
+members = ["PrivJail.IntDomain.hi?", "PrivJail.IntDomain.lo?"]
+
+[profile.scalar_float_ceil]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "Residual trusted refinement: numpy ceil is trusted to match Lean Float.ceil on finite values and infinities; both expose NaN as NaN, but NaN payload identity is deliberately not part of the contract."
+members = ["PrivJail.ScalarPrim.floatCeil"]
+
+[profile.scalar_float_sign_ops]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "Residual trusted refinement: Python abs and unary negation are trusted to preserve the corresponding binary64 magnitude/sign observables, including signed zero and infinities; Lean may canonicalize a NaN payload."
+members = ["PrivJail.ScalarPrim.floatAbs", "PrivJail.ScalarPrim.floatNeg"]
+
+[profile.scalar_nonnegative_float_sqrt]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "normalizeRowFloat supplies ScalarPrim.sqrtFloat only with a sum of squares, so math.sqrt cannot take the negative-input ValueError path; Python and Lean sqrt are trusted to agree on binary64 value/NaN/infinity observables, not NaN payload identity or every last bit."
+precondition_evidence = ["guard:PrivJail.RawNDArray.normalizeRowFloat"]
+members = ["PrivJail.ScalarPrim.sqrtFloat"]
+
+[profile.series_astype_bool_to_int64]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "astypeInt64FromBool admits a non-nullable bool Series; pandas maps false/true to int64 0/1 and preserves index and name, matching the typed Lean branch while nullable or other source dtypes are rejected."
+precondition_evidence = ["guard:PrivJail.ValueKind.domainSpec"]
+members = ["PrivJail.RawSeries.astypeInt64FromBool"]
+
+[profile.series_astype_int64_identity]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "astypeInt64FromInt64 admits a non-nullable int64 Series; pandas keeps int64 values, index, and name, while nullable Int64 with missing cells and every other source dtype are outside the typed Lean branch."
+precondition_evidence = ["guard:PrivJail.RawDataFrame.groupbySizeByCol", "guard:PrivJail.RawSeries.crosstabStringColumns", "guard:PrivJail.RawSeries.valueCountsByTargets"]
+members = ["PrivJail.RawSeries.astypeInt64FromInt64"]
+
+[profile.series_astype_uint64_to_int64]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "astypeInt64FromUInt64 admits a non-nullable uint64 Series; pandas uses two's-complement wrap for values above Int64.max and preserves index and name, matching Int64.ofNat; nullable/other dtypes are rejected."
+precondition_evidence = ["guard:PrivJail.ValueKind.domainSpec"]
+members = ["PrivJail.RawSeries.astypeInt64FromUInt64"]
+
+[profile.series_bool_scalar_equality]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "The admitted Series has non-nullable bool dtype; pandas elementwise equality/inequality with the Bool scalar returns bool dtype and preserves shape, index, and name."
+precondition_evidence = ["guard:PrivJail.ValueKind.domainSpec"]
+members = ["PrivJail.RawSeries.eqConstBool", "PrivJail.RawSeries.neConstBool"]
+
+[profile.series_bool_scalar_logic]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "The admitted Series has non-nullable bool dtype; pandas bitwise not/and/or is elementwise Boolean logic with bool dtype and preserves shape, index, and name."
+precondition_evidence = ["guard:PrivJail.ValueKind.domainSpec"]
+members = ["PrivJail.RawSeries.andConstBool", "PrivJail.RawSeries.notBool", "PrivJail.RawSeries.orConstBool"]
+
+[profile.series_category_to_object_bridge]
+contract = "exact_raw_api"
+coverage = "profile"
+exactness = "Series.astype('object') converts categorical storage to object dtype so observed category values and missing cells remain in the same order; pandas preserves the Series index and name for the following value_counts operation."
+precondition_evidence = ["guard:PrivJail.RawSeries.valueCounts"]
+members = ["PrivJail.RawSeries.forgetCategories"]
+
+[profile.series_cut_float_labels]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "The Derived equal-width wrapper computes explicit integer edges; this core is one reviewed pd.cut boundary with those bins and labels, preserving categorical labels, missing cells, index and name."
+precondition_evidence = ["guard:PrivJail.CutNullableInt64WithFloat64LabelsGuard", "guard:PrivJail.cutNullableInt64InputFloat64Safe"]
+members = ["PrivJail.RawSeries.cutIntNullableFloatLabelsBins"]
+
+[profile.series_cut_nullable_uint64]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "The Derived equal-width wrapper computes explicit integer edges; this core is the reviewed pd.cut plus nullable UInt64 materialization boundary, with half-open bins, NA, index and name matching the Lean result."
+precondition_evidence = ["guard:PrivJail.CutNullableInt64Guard", "guard:PrivJail.cutNullableInt64InputFloat64Safe"]
+members = ["PrivJail.RawSeries.cutIntNullableBins"]
+
+[profile.series_float_clip]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "clipFloat receives finite non-nullable float64 cells and ordered finite bounds; pandas selects each original/bound cell exactly, preserves signed-zero bits (including equal signed-zero scalar bounds), and retains dtype, shape, index, and name. NaN cell payloads are preserved by the shared raw model but are outside the admitted finite-cell rule domain."
+precondition_evidence = ["guard:PrivJail.ClipFloatGuard", "guard:PrivJail.RawSeriesValues.AllFinite", "guard:PrivJail.ValueKind.domainSpec"]
+members = ["PrivJail.RawSeries.clipFloat"]
+
+[profile.series_float_floor]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "RawSeries floor receives finite non-nullable float64 cells under ValueKind.domainSpec and RawSeriesValues.AllFinite; numpy floor matches Lean Float.floor per position and pandas retains length, index, name, and float64 dtype."
+precondition_evidence = ["guard:PrivJail.RawSeriesValues.AllFinite", "guard:PrivJail.ValueKind.domainSpec"]
+members = ["PrivJail.RawSeries.floorFloat"]
+
+[profile.series_float_scalar_add_multiply]
+contract = "numerical_refinement"
+coverage = "boundary"
+refinement = "RawSeries scalar add/multiply receives a finite non-nullable float64 Series under ValueKind.domainSpec and RawSeriesValues.AllFinite; pandas applies the named IEEE-754 operation positionally and retains length, index, name, and float64 dtype, with NaN payload identity outside the admitted set unclaimed."
+precondition_evidence = ["guard:PrivJail.RawSeriesValues.AllFinite", "guard:PrivJail.ValueKind.domainSpec"]
+members = ["PrivJail.RawSeries.addConstFloat", "PrivJail.RawSeries.mulConstFloat"]
+
+[profile.series_float_scalar_comparison]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "The admitted Series has finite non-nullable float64 cells; pandas binary64 comparisons, including signed zero ordering, return bool dtype and preserve shape, index, and name; NaN/inf are excluded by metadata validity."
+precondition_evidence = ["guard:PrivJail.RawSeriesValues.AllFinite", "guard:PrivJail.ValueKind.domainSpec"]
+members = ["PrivJail.RawSeries.geConstFloat", "PrivJail.RawSeries.gtConstFloat", "PrivJail.RawSeries.leConstFloat", "PrivJail.RawSeries.ltConstFloat"]
+
+[profile.series_float_view_materialization]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "SeriesList converts the Lean float-bit list into the dense pandas float view without changing positional binary64 values."
+precondition_evidence = ["guard:PrivJail.RawSeriesValues.AllFinite", "guard:PrivJail.ValueKind.domainSpec"]
+members = ["PrivJail.SeriesPrim.toFloatView"]
+
+[profile.series_int64_clip_between]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "clipInt/betweenInt receive a non-nullable int64 Series and ordered Int64 bounds; pandas performs inclusive integer clipping/range comparison and preserves positional shape, index, and name."
+precondition_evidence = ["guard:PrivJail.ClipInt64Guard", "guard:PrivJail.ValueKind.domainSpec"]
+members = ["PrivJail.RawSeries.betweenInt", "PrivJail.RawSeries.clipInt"]
+
+[profile.series_int64_scalar_arithmetic]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "The admitted Series has non-nullable int64 dtype; pandas abs/negation/add/subtract/multiply uses numpy int64 two's-complement results, including overflow, and preserves shape, index, and name."
+precondition_evidence = ["guard:PrivJail.ValueKind.domainSpec"]
+members = ["PrivJail.RawSeries.absInt", "PrivJail.RawSeries.addConstInt", "PrivJail.RawSeries.mulConstInt", "PrivJail.RawSeries.negInt", "PrivJail.RawSeries.subConstInt"]
+
+[profile.series_int64_scalar_comparison]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "The admitted Series has non-nullable int64 dtype; pandas performs the named elementwise Int64 scalar comparison without label alignment and returns bool dtype while preserving shape, index, and name."
+precondition_evidence = ["guard:PrivJail.ValueKind.domainSpec"]
+members = ["PrivJail.RawSeries.eqConstInt", "PrivJail.RawSeries.geConstInt", "PrivJail.RawSeries.gtConstInt", "PrivJail.RawSeries.leConstInt", "PrivJail.RawSeries.ltConstInt", "PrivJail.RawSeries.neConstInt"]
+
+[profile.series_int64_sum]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "RawSeries.sumInt64 receives non-nullable int64 values whose mathematical sum fits signed int64; pandas reduction cannot overflow, Python int exposes the same mathematical sum, and index/name are consumed."
+precondition_evidence = ["guard:PrivJail.RawDataFrame.giniScoreInt64", "guard:PrivJail.sumInt64SeriesImpl"]
+members = ["PrivJail.RawSeries.sumInt64"]
+
+[profile.series_materialize_bool]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "materializeBool admits a non-nullable logical bool Series (dense or categorical), converts physical storage to bool dtype without changing values, index, or name, and rejects nullable missing cells."
+precondition_evidence = ["guard:PrivJail.ValueKind.domainSpec"]
+members = ["PrivJail.RawSeries.materializeBool"]
+
+[profile.series_materialize_float64]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "materializeFloat64 admits a non-nullable logical float Series (dense or categorical), converts physical storage to float64 dtype without changing binary64 values, index, or name, and rejects nullable missing cells."
+precondition_evidence = ["guard:PrivJail.ValueKind.domainSpec"]
+members = ["PrivJail.RawSeries.materializeFloat64"]
+
+[profile.series_materialize_int64]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "materializeInt64 admits a non-nullable logical integer Series (dense or categorical), converts physical storage to int64 dtype without changing Int64 values, index, or name, and rejects nullable missing cells."
+precondition_evidence = ["guard:PrivJail.ValueKind.domainSpec"]
+members = ["PrivJail.RawSeries.materializeInt64"]
+
+[profile.series_materialize_uint64]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "materializeUInt64 admits a non-nullable logical unsigned Series (dense or categorical), converts physical storage to uint64 dtype without changing UInt64 values, index, or name, and rejects nullable missing cells."
+precondition_evidence = ["guard:PrivJail.ValueKind.domainSpec"]
+members = ["PrivJail.RawSeries.materializeUInt64"]
+
+[profile.series_nonnegative_int64_max]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "RawSeries.maxInt64 receives nonnegative non-nullable int64 values; empty returns zero explicitly and nonempty pandas max equals Lean max0 without changing signed integer value."
+precondition_evidence = ["guard:PrivJail.maxAggSeriesImpl"]
+members = ["PrivJail.RawSeries.maxInt64"]
+
+[profile.series_observed_string_crosstab]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "Derived truncates both inputs positionally and crosses each value payload through the explicit Series positional-values bridge; this core is one pd.crosstab call over equal-length arrays, dropping missing pairs and matching the Lean pair table."
+precondition_evidence = ["guard:PrivJail.RawSeries.crosstabStringColumns"]
+members = ["PrivJail.RawSeries.crosstabObservedStringColumnsCore"]
+
+[profile.series_positional_values]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "The Series-to-positional-values bridge exposes pandas cells in order, including pd.NA and category payload values after the public logical-domain materialization."
+rationale = "PandasRepresentation owns the explicit Series-to-array/list crossing used before positional crosstab execution."
+members = ["PrivJail.RawSeries.toPositionalValues"]
+
+[profile.series_observed_value_counts]
+contract = "exact_raw_api"
+coverage = "profile"
+exactness = "On the object-valued input produced by forgetCategories, value_counts(sort=False, dropna=False) returns first-observation index order, includes one pd.NA key, emits int64 counts, and names the result count."
+members = ["PrivJail.RawSeries.valueCountsObserved"]
+
+[profile.series_positional_addIntSeries]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "SeriesPositional fuses dense int64 NumPy addition with list materialization after Derived truncates both operands; this explicit boundary prevents pandas label alignment and preserves Lean zipWith order."
+preconditions = "addIntSeriesArray receives two non-nullable int64 Series already truncated to equal length by PrivJail.RawSeries.addIntSeries; .array disables label alignment, duplicate/reordered labels are positional, and the int64 result has Lean zipWith order and native dtype."
+precondition_evidence = ["guard:PrivJail.RawSeries.addIntSeries"]
+members = ["PrivJail.RawSeries.addIntSeriesArray"]
+
+[profile.series_positional_andBoolSeries]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "SeriesPositional fuses dense bool NumPy logical-and with list materialization after Derived truncation; labels are intentionally ignored to match Lean zipWith."
+preconditions = "andBoolSeriesArray receives two non-nullable bool Series already truncated to equal length by PrivJail.RawSeries.andBoolSeries; .array disables label alignment, duplicate/reordered labels are positional, and the bool result has Lean zipWith order and native dtype."
+precondition_evidence = ["guard:PrivJail.RawSeries.andBoolSeries"]
+members = ["PrivJail.RawSeries.andBoolSeriesArray"]
+
+[profile.series_positional_eqIntSeries]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "SeriesPositional fuses dense int64 NumPy equality with list materialization after Derived truncation; reordered and duplicate labels remain positional."
+preconditions = "eqIntSeriesArray receives two non-nullable int64 Series already truncated to equal length by PrivJail.RawSeries.eqIntSeries; .array disables label alignment, duplicate/reordered labels are positional, and the bool result has Lean zipWith order and native dtype."
+precondition_evidence = ["guard:PrivJail.RawSeries.eqIntSeries"]
+members = ["PrivJail.RawSeries.eqIntSeriesArray"]
+
+[profile.series_positional_floor_div_int64]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "SeriesPositional fuses dense int64 NumPy floor division with list materialization under the erased nonzero denominator proof; Derived supplies equal length and positional semantics."
+preconditions = "floorDivIntSeriesArray receives equal-length non-nullable int64 arrays from floorDivIntSeries, whose erased denominator proof excludes zero; .array makes duplicate/reordered labels positional, and pandas // equals Int.fdiv for signed values with int64 output."
+precondition_evidence = ["erased:_hden"]
+members = ["PrivJail.RawSeries.floorDivIntSeriesArray"]
+
+[profile.series_positional_geIntSeries]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "SeriesPositional fuses dense int64 NumPy greater-equal with list materialization after Derived truncation, preserving Lean positional comparison."
+preconditions = "geIntSeriesArray receives two non-nullable int64 Series already truncated to equal length by PrivJail.RawSeries.geIntSeries; .array disables label alignment, duplicate/reordered labels are positional, and the bool result has Lean zipWith order and native dtype."
+precondition_evidence = ["guard:PrivJail.RawSeries.geIntSeries"]
+members = ["PrivJail.RawSeries.geIntSeriesArray"]
+
+[profile.series_positional_gtIntSeries]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "SeriesPositional fuses dense int64 NumPy greater-than with list materialization after Derived truncation, preserving Lean positional comparison."
+preconditions = "gtIntSeriesArray receives two non-nullable int64 Series already truncated to equal length by PrivJail.RawSeries.gtIntSeries; .array disables label alignment, duplicate/reordered labels are positional, and the bool result has Lean zipWith order and native dtype."
+precondition_evidence = ["guard:PrivJail.RawSeries.gtIntSeries"]
+members = ["PrivJail.RawSeries.gtIntSeriesArray"]
+
+[profile.series_positional_leIntSeries]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "SeriesPositional fuses dense int64 NumPy less-equal with list materialization after Derived truncation, preserving Lean positional comparison."
+preconditions = "leIntSeriesArray receives two non-nullable int64 Series already truncated to equal length by PrivJail.RawSeries.leIntSeries; .array disables label alignment, duplicate/reordered labels are positional, and the bool result has Lean zipWith order and native dtype."
+precondition_evidence = ["guard:PrivJail.RawSeries.leIntSeries"]
+members = ["PrivJail.RawSeries.leIntSeriesArray"]
+
+[profile.series_positional_ltIntSeries]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "SeriesPositional fuses dense int64 NumPy less-than with list materialization after Derived truncation, preserving Lean positional comparison."
+preconditions = "ltIntSeriesArray receives two non-nullable int64 Series already truncated to equal length by PrivJail.RawSeries.ltIntSeries; .array disables label alignment, duplicate/reordered labels are positional, and the bool result has Lean zipWith order and native dtype."
+precondition_evidence = ["guard:PrivJail.RawSeries.ltIntSeries"]
+members = ["PrivJail.RawSeries.ltIntSeriesArray"]
+
+[profile.series_positional_mulIntSeries]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "SeriesPositional fuses dense int64 NumPy multiplication with list materialization after Derived truncation; this avoids label alignment and preserves Lean zipWith order."
+preconditions = "mulIntSeriesArray receives two non-nullable int64 Series already truncated to equal length by PrivJail.RawSeries.mulIntSeries; .array disables label alignment, duplicate/reordered labels are positional, and the int64 result has Lean zipWith order and native dtype."
+precondition_evidence = ["guard:PrivJail.RawSeries.mulIntSeries"]
+members = ["PrivJail.RawSeries.mulIntSeriesArray"]
+
+[profile.series_positional_neIntSeries]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "SeriesPositional fuses dense int64 NumPy inequality with list materialization after Derived truncation, preserving Lean positional comparison."
+preconditions = "neIntSeriesArray receives two non-nullable int64 Series already truncated to equal length by PrivJail.RawSeries.neIntSeries; .array disables label alignment, duplicate/reordered labels are positional, and the bool result has Lean zipWith order and native dtype."
+precondition_evidence = ["guard:PrivJail.RawSeries.neIntSeries"]
+members = ["PrivJail.RawSeries.neIntSeriesArray"]
+
+[profile.series_positional_orBoolSeries]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "SeriesPositional fuses dense bool NumPy logical-or with list materialization after Derived truncation; labels are intentionally ignored to match Lean zipWith."
+preconditions = "orBoolSeriesArray receives two non-nullable bool Series already truncated to equal length by PrivJail.RawSeries.orBoolSeries; .array disables label alignment, duplicate/reordered labels are positional, and the bool result has Lean zipWith order and native dtype."
+precondition_evidence = ["guard:PrivJail.RawSeries.orBoolSeries"]
+members = ["PrivJail.RawSeries.orBoolSeriesArray"]
+
+[profile.series_positional_prefix]
+contract = "exact_raw_api"
+coverage = "profile"
+exactness = "RawSeries.takeRows and Series.iloc[:k] take the same positional prefix, retain the surviving labels in order, preserve name and dtype metadata, and keep an implicit prefix RangeIndex implicit."
+members = ["PrivJail.RawSeries.takeRows"]
+
+[profile.series_positional_subIntSeries]
+contract = "intentional_fused_boundary"
+coverage = "boundary"
+rationale = "SeriesPositional fuses dense int64 NumPy subtraction with list materialization after Derived truncation; this avoids label alignment and preserves Lean zipWith order."
+preconditions = "subIntSeriesArray receives two non-nullable int64 Series already truncated to equal length by PrivJail.RawSeries.subIntSeries; .array disables label alignment, duplicate/reordered labels are positional, and the int64 result has Lean zipWith order and native dtype."
+precondition_evidence = ["guard:PrivJail.RawSeries.subIntSeries"]
+members = ["PrivJail.RawSeries.subIntSeriesArray"]
+
+[profile.series_rename]
+contract = "exact_raw_api"
+coverage = "profile"
+exactness = "Series.rename(name) changes only the Series name to the supplied string and preserves values, dtype, shape, and index."
+members = ["PrivJail.RawSeries.rename"]
+
+[profile.series_reset_index]
+contract = "exact_raw_api"
+coverage = "boundary"
+exactness = "Series.reset_index(drop=True) preserves values, physical dtype and Series name while replacing any source index by the canonical unnamed zero-based RangeIndex represented by the Lean empty-index sentinel."
+members = ["PrivJail.RawSeries.resetIndex"]
+
+[profile.series_set_axis_from]
+contract = "preconditioned"
+coverage = "boundary"
+preconditions = "setAxisFrom is called only when result and source lengths agree; pandas Series.set_axis(source.index) then preserves result values, physical dtype and Series name while replacing only its index with the source index, including duplicates and categorical metadata."
+precondition_evidence = ["guard:PrivJail.RawSeries.normalizeMapped"]
+members = ["PrivJail.RawSeries.setAxisFrom"]
+
+[profile.series_replace_bool_payload]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "withBoolValues constructs a dense bool pandas Series from the replacement list while preserving the source index and name, including duplicate labels and the empty case."
+rationale = "SeriesList owns the explicit typed Series reconstruction required by downstream positional composition."
+precondition_evidence = ["guard:PrivJail.RawSeries.andBoolSeries", "guard:PrivJail.RawSeries.eqIntSeries", "guard:PrivJail.RawSeries.geIntSeries", "guard:PrivJail.RawSeries.gtIntSeries", "guard:PrivJail.RawSeries.leIntSeries", "guard:PrivJail.RawSeries.ltIntSeries", "guard:PrivJail.RawSeries.neIntSeries", "guard:PrivJail.RawSeries.orBoolSeries"]
+members = ["PrivJail.RawSeries.withBoolValues"]
+
+[profile.series_replace_int64_payload]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "withInt64Values constructs a dense int64 pandas Series from the replacement list while preserving the source index and name, including duplicate labels and the empty case."
+rationale = "SeriesList owns the explicit typed Series reconstruction required by downstream positional composition."
+precondition_evidence = ["guard:PrivJail.RawSeries.addIntSeries", "guard:PrivJail.RawSeries.floorDivIntSeries", "guard:PrivJail.RawSeries.mulIntSeries", "guard:PrivJail.RawSeries.quantizeFloat", "guard:PrivJail.RawSeries.subIntSeries"]
+members = ["PrivJail.RawSeries.withInt64Values"]
+
+[profile.series_string_scalar_equality]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "The admitted Series has non-nullable string cells; pandas equality/inequality with the Python string matches Lean String equality and preserves shape, index, and name in the bool result."
+precondition_evidence = ["guard:PrivJail.ValueKind.domainSpec"]
+members = ["PrivJail.RawSeries.eqConstString", "PrivJail.RawSeries.neConstString"]
+
+[profile.series_uint64_scalar_comparison]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "The admitted Series has non-nullable uint64 dtype; pandas performs the named elementwise UInt64 scalar comparison and returns bool dtype while preserving shape, index, and name."
+precondition_evidence = ["guard:PrivJail.ValueKind.domainSpec"]
+members = ["PrivJail.RawSeries.eqConstUInt64", "PrivJail.RawSeries.geConstUInt64", "PrivJail.RawSeries.gtConstUInt64", "PrivJail.RawSeries.leConstUInt64", "PrivJail.RawSeries.ltConstUInt64", "PrivJail.RawSeries.neConstUInt64"]
+
+[profile.series_unique_index_reindex]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "reindexByRawValues receives an int64-valued Series with a unique source index from value_counts or observed group sizes; pandas lookup then matches Lean first-index lookup, preserves requested target order/duplicates and name, and fills missing targets with the int64 scalar."
+precondition_evidence = ["guard:PrivJail.RawDataFrame.groupbySizeByCol", "guard:PrivJail.RawSeries.valueCountsByTargets"]
+members = ["PrivJail.RawSeries.reindexByRawValues"]
+
+[profile.series_where_int64]
+contract = "preconditioned"
+coverage = "profile"
+preconditions = "whereConstInt receives equal-length, positionally aligned non-nullable bool condition and int64 value Series; pandas Series.where selects the same cells and preserves the value Series index/name and int64 dtype."
+precondition_evidence = ["guard:PrivJail.RawDataFrame.giniScoreInt64", "guard:PrivJail.ValueKind.domainSpec"]
+members = ["PrivJail.RawSeries.whereConstInt"]
+
+[profile.scalar_float_isfinite]
+contract = "exact_raw_api"
+coverage = "profile"
+exactness = "math.isfinite has the same finite, infinity, and NaN classification as Lean Float.isFinite for every binary64 scalar, including both signed zeros."
+members = ["Float.isFinite"]
+
+[profile.series_payload_length]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "Every RawSeriesValues payload is represented by a one-dimensional pandas extension array; shape[0] is exactly the modeled payload length for empty, nullable, categorical-compatible, and ordinary payloads."
+members = ["PrivJail.RawSeriesValues.length"]
+
+[profile.value_kind_runtime_domain_dispatch]
+contract = "representation_bridge"
+coverage = "boundary"
+representation = "ValueKind.directMkDomain invokes the runtime constructor selected by the erased ValueKind tag with exactly the supplied kind-specific domain payload."
+members = ["PrivJail.ValueKind.directMkDomain"]
+
+[[project_symbol]]
+name = "floatInterval"
+status = "resolved"
+source = "src/privjail/pandas/domain.py"
+symbol = "floatInterval"
+
+[[project_symbol]]
+name = "interval"
+status = "resolved"
+source = "src/privjail/pandas/domain.py"
+symbol = "interval"
+
+[[project_symbol]]
+name = "none"
+status = "resolved"
+source = "src/privjail/runtime.py"
+symbol = "none"
+
+[[project_symbol]]
+name = "some"
+status = "resolved"
+source = "src/privjail/runtime.py"
+symbol = "some"
+
+# -----------------------------------------------------------------------------
+# Init.Data.Float | stdlib | posthoc
+
+# -----------------------------------------------------------------------------
+# Init.Data.Float | stdlib | posthoc
+
+# -----------------------------------------------------------------------------
+# Init.Data.Float | stdlib | posthoc
+
+# -----------------------------------------------------------------------------
+# Init.Data.Float | stdlib | posthoc
+[[group]]
+declaration_module = "Init.Data.Float"
+backend = "stdlib"
+annotation_owner = "PrivJail.Extractor.Python.Numeric"
+attachment = "posthoc"
+
+[[group.boundary]]
+declaration = "Float.isFinite"
+kind = "python_prim_inline"
+operation = "math.isfinite({0})"
+annotation_location = "PrivJail/Extractor/Python/Numeric.lean:24"
+profile = "scalar_float_isfinite"
+
+# -----------------------------------------------------------------------------
+# Init.Data.List.Basic | representation | posthoc
+[[group]]
+declaration_module = "Init.Data.List.Basic"
+backend = "representation"
+annotation_owner = "PrivJail.Extractor.Python.Numeric"
+attachment = "posthoc"
+
+[[group.boundary]]
+declaration = "List.count"
+kind = "python_prim_inline"
+operation = "list({1}).count({0})"
+annotation_location = "PrivJail/Extractor/Python/Numeric.lean:37"
+profile = "list_python_count_bridge"
+
+[[group.boundary]]
+declaration = "List.take"
+kind = "python_prim_inline"
+operation = "{1}[:{0}]"
+annotation_location = "PrivJail/Extractor/Python/Numeric.lean:36"
+profile = "list_python_prefix_bridge"
+
+# -----------------------------------------------------------------------------
+# PrivJail.Numeric | numpy | posthoc
+[[group]]
+declaration_module = "PrivJail.Numeric"
+backend = "numpy"
+annotation_owner = "PrivJail.Extractor.Python.Numeric"
+attachment = "posthoc"
+
+[[group.boundary]]
+declaration = "PrivJail.ScalarPrim.floatBitsExact"
+kind = "python_prim_inline"
+operation = "np.float64({0}).view(np.uint64)"
+annotation_location = "PrivJail/Extractor/Python/Numeric.lean:25"
+profile = "binary64_bit_projection"
+reviewed_risks = ["multi_operation"]
+rationale = "np.float64 first fixes the scalar's binary64 representation and view(np.uint64) then reinterprets those same eight bytes; neither call performs array, rule, or metadata logic."
+
+[[group.boundary]]
+declaration = "PrivJail.ScalarPrim.floatCeil"
+kind = "python_prim_inline"
+operation = "np.ceil({0})"
+annotation_location = "PrivJail/Extractor/Python/Numeric.lean:26"
+profile = "scalar_float_ceil"
+
+# -----------------------------------------------------------------------------
+# PrivJail.Numeric | stdlib | posthoc
+[[group]]
+declaration_module = "PrivJail.Numeric"
+backend = "stdlib"
+annotation_owner = "PrivJail.Extractor.Python.Numeric"
+attachment = "posthoc"
+
+[[group.boundary]]
+declaration = "List.natProd"
+kind = "python_prim_inline"
+operation = "math.prod({0})"
+annotation_location = "PrivJail/Extractor/Python/Numeric.lean:38"
+profile = "list_nat_product"
+
+[[group.boundary]]
+declaration = "PrivJail.ScalarPrim.floatAbs"
+kind = "python_prim_inline"
+operation = "abs({0})"
+annotation_location = "PrivJail/Extractor/Python/Numeric.lean:27"
+profile = "scalar_float_sign_ops"
+
+[[group.boundary]]
+declaration = "PrivJail.ScalarPrim.floatNeg"
+kind = "python_prim_inline"
+operation = "(-{0})"
+annotation_location = "PrivJail/Extractor/Python/Numeric.lean:28"
+profile = "scalar_float_sign_ops"
+
+[[group.boundary]]
+declaration = "PrivJail.ScalarPrim.floatToInt64"
+kind = "python_prim_inline"
+operation = "int({0})"
+annotation_location = "PrivJail/Extractor/Python/Numeric.lean:29"
+profile = "float_to_int64"
+
+[[group.boundary]]
+declaration = "PrivJail.ScalarPrim.natBitLength"
+kind = "python_prim_method"
+operation = "bit_length"
+annotation_location = "PrivJail/Extractor/Python/Numeric.lean:30"
+profile = "nat_bit_length"
+
+[[group.boundary]]
+declaration = "PrivJail.ScalarPrim.natIsqrt"
+kind = "python_prim_inline"
+operation = "math.isqrt({0})"
+annotation_location = "PrivJail/Extractor/Python/Numeric.lean:33"
+profile = "natural_integer_sqrt"
+
+[[group.boundary]]
+declaration = "PrivJail.ScalarPrim.natToFloat"
+kind = "python_prim_inline"
+operation = "float({0})"
+annotation_location = "PrivJail/Extractor/Python/Numeric.lean:31"
+profile = "scalar_nat_to_float64"
+
+[[group.boundary]]
+declaration = "PrivJail.ScalarPrim.pow2NegNat"
+kind = "python_prim_inline"
+operation = "(2.0 ** (-int({0})))"
+annotation_location = "PrivJail/Extractor/Python/Numeric.lean:32"
+profile = "binary64_power_of_two_scale"
+
+[[group.boundary]]
+declaration = "PrivJail.ScalarPrim.sqrtFloat"
+kind = "python_prim_inline"
+operation = "math.sqrt({0})"
+annotation_location = "PrivJail/Extractor/Python/Numeric.lean:34"
+profile = "scalar_nonnegative_float_sqrt"
+
+# -----------------------------------------------------------------------------
+# PrivJail.PrivTerm.Common | project_runtime | posthoc
+[[group]]
+declaration_module = "PrivJail.PrivTerm.Common"
+backend = "project_runtime"
+annotation_owner = "PrivJail.Extractor.Python.Runtime"
+attachment = "posthoc"
+
+[[group.boundary]]
+declaration = "PrivJail.FloatDomain.interval"
+kind = "python_prim"
+operation = "floatInterval"
+annotation_location = "PrivJail/Extractor/Python/Runtime.lean:29"
+profile = "runtime_float_domain_constructor"
+project_names = ["floatInterval"]
+
+[[group.boundary]]
+declaration = "PrivJail.IntDomain.hi?"
+kind = "python_prim_inline"
+operation = "(some({0}.hi) if {0}.hi is not None else none())"
+annotation_location = "PrivJail/Extractor/Python/Runtime.lean:26"
+profile = "runtime_optional_int_bound"
+reviewed_risks = ["multi_operation"]
+project_names = ["none", "some"]
+rationale = "The conditional distinguishes the runtime None sentinel from a present integer and constructs exactly one Lean Option representation via none() or some(value)."
+
+[[group.boundary]]
+declaration = "PrivJail.IntDomain.interval"
+kind = "python_prim"
+operation = "interval"
+annotation_location = "PrivJail/Extractor/Python/Runtime.lean:28"
+profile = "runtime_int_domain_constructor"
+project_names = ["interval"]
+
+[[group.boundary]]
+declaration = "PrivJail.IntDomain.lo?"
+kind = "python_prim_inline"
+operation = "(some({0}.lo) if {0}.lo is not None else none())"
+annotation_location = "PrivJail/Extractor/Python/Runtime.lean:24"
+profile = "runtime_optional_int_bound"
+reviewed_risks = ["multi_operation"]
+project_names = ["none", "some"]
+rationale = "The conditional distinguishes the runtime None sentinel from a present integer and constructs exactly one Lean Option representation via none() or some(value)."
+
+# -----------------------------------------------------------------------------
+# PrivJail.PrivTerm.NDArray | representation | posthoc
+[[group]]
+declaration_module = "PrivJail.PrivTerm.NDArray"
+backend = "representation"
+annotation_owner = "PrivJail.Extractor.Python.Runtime"
+attachment = "posthoc"
+
+[[group.boundary]]
+declaration = "PrivJail.NDArrayFloat64LatticeProvenance.l1Bound?"
+kind = "python_prim_inline"
+operation = "{0}.l1"
+annotation_location = "PrivJail/Extractor/Python/Runtime.lean:33"
+profile = "ndarray_lattice_bound_projection"
+
+[[group.boundary]]
+declaration = "PrivJail.NDArrayFloat64LatticeProvenance.l2Bound?"
+kind = "python_prim_inline"
+operation = "{0}.l2"
+annotation_location = "PrivJail/Extractor/Python/Runtime.lean:34"
+profile = "ndarray_lattice_bound_projection"
+
+[[group.boundary]]
+declaration = "PrivJail.NDArrayFloat64LatticeProvenance.linfBound?"
+kind = "python_prim_inline"
+operation = "{0}.linf"
+annotation_location = "PrivJail/Extractor/Python/Runtime.lean:32"
+profile = "ndarray_lattice_bound_projection"
+
+[[group.boundary]]
+declaration = "PrivJail.PrivNDArrayStorage.reshape"
+kind = "python_prim_inline"
+operation = "{0}.reshape({1})"
+annotation_location = "PrivJail/Extractor/Python/Runtime.lean:37"
+profile = "private_ndarray_storage_reshape"
+
+[[group.boundary]]
+declaration = "PrivJail.PrivNDArrayStorage.swapAxes01"
+kind = "python_prim_inline"
+operation = "{0}.swapAxes01()"
+annotation_location = "PrivJail/Extractor/Python/Runtime.lean:38"
+profile = "private_ndarray_storage_swap_axes"
+
+[[group.boundary]]
+declaration = "PrivJail.PrivNDArrayStorage.value"
+kind = "python_prim_inline"
+operation = "{0}.value"
+annotation_location = "PrivJail/Extractor/Python/Runtime.lean:36"
+profile = "private_ndarray_storage_projection"
+
+# -----------------------------------------------------------------------------
+# PrivJail.PrivTerm.Series | project_runtime | posthoc
+[[group]]
+declaration_module = "PrivJail.PrivTerm.Series"
+backend = "project_runtime"
+annotation_owner = "PrivJail.Extractor.Python.Runtime"
+attachment = "posthoc"
+
+[[group.boundary]]
+declaration = "PrivJail.ValueKind.directMkDomain"
+kind = "python_prim_inline"
+operation = "{0}({1})"
+annotation_location = "PrivJail/Extractor/Python/Runtime.lean:30"
+profile = "value_kind_runtime_domain_dispatch"
+
+# -----------------------------------------------------------------------------
+# PrivJail.Raw.Numpy.Basic | representation | posthoc
+[[group]]
+declaration_module = "PrivJail.Raw.Numpy.Basic"
+backend = "representation"
+annotation_owner = "PrivJail.Raw.Numpy.Primitive"
+attachment = "posthoc"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.shape"
+kind = "python_prim_inline"
+operation = "{0}.shape"
+annotation_location = "PrivJail/Raw/Numpy/Primitive.lean:43"
+profile = "ndarray_shape_projection"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.validBool"
+kind = "python_prim_inline"
+operation = "(np.asarray({0}).size == math.prod(np.asarray({0}).shape))"
+annotation_location = "PrivJail/Raw/Numpy/Primitive.lean:44"
+profile = "ndarray_runtime_validity"
+reviewed_risks = ["multi_operation"]
+
+# -----------------------------------------------------------------------------
+# PrivJail.Raw.Numpy.Primitive | interop | direct
+[[group]]
+declaration_module = "PrivJail.Raw.Numpy.Primitive"
+backend = "interop"
+annotation_owner = "PrivJail.Raw.Numpy.Primitive"
+attachment = "direct"
+
+[[group.boundary]]
+declaration = "PrivJail.NDArrayScalarPrim.l1NormInt64Exact"
+kind = "python_prim_inline"
+operation = "sum(abs(int(_x)) for _x in np.asarray({0}, dtype='int64').flat)"
+profile = "ndarray_scalar_exact_l1"
+reviewed_risks = ["comprehension"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.allRowsBool"
+kind = "python_prim_inline"
+operation = "np.asarray({0}).all().item()"
+profile = "ndarray_scalar_bool_all"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.maxFloatCells"
+kind = "python_prim_inline"
+operation = "float({0}.max(initial=-np.inf))"
+profile = "ndarray_float_max_total"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.sumFloatCells"
+kind = "python_prim_inline"
+operation = "float({0}.sum())"
+profile = "ndarray_float_sum_reduction"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.sumIntCells"
+kind = "python_prim_inline"
+operation = "int({0}.sum())"
+profile = "ndarray_int64_sum_fit"
+
+# -----------------------------------------------------------------------------
+# PrivJail.Raw.Numpy.Primitive | numpy | direct
+[[group]]
+declaration_module = "PrivJail.Raw.Numpy.Primitive"
+backend = "numpy"
+annotation_owner = "PrivJail.Raw.Numpy.Primitive"
+attachment = "direct"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.absFloat"
+kind = "python_prim_inline"
+operation = "np.absolute({0})"
+profile = "ndarray_float_absolute"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.absInt64"
+kind = "python_prim_inline"
+operation = "np.absolute({0})"
+profile = "ndarray_int64_unary"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.addConstFloat"
+kind = "python_prim_inline"
+operation = "({1} + {0})"
+profile = "ndarray_float_scalar_add_subtract_multiply"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.addConstRowsInt"
+kind = "python_prim_inline"
+operation = "(np.asarray({0}) + {1})"
+profile = "ndarray_native_int_row_algorithm"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.addRowsInt"
+kind = "python_prim_inline"
+operation = "(np.asarray({0}) + np.asarray({1}))"
+profile = "ndarray_native_int_row_algorithm"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.andRowsBool"
+kind = "python_prim_inline"
+operation = "np.logical_and(np.asarray({0}), np.asarray({1}))"
+profile = "ndarray_native_int_row_algorithm"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.boolToIntRows"
+kind = "python_prim_inline"
+operation = "np.asarray({0}).astype('int64')"
+profile = "ndarray_native_int_row_algorithm"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.broadcastMulRank3"
+kind = "python_prim_inline"
+operation = "({0} * {1})"
+eval_context = "np.errstate(over='ignore', invalid='ignore', divide='ignore')"
+profile = "ndarray_float_rank3_broadcast_multiply"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.castInt64ToFloat64"
+kind = "python_prim_inline"
+operation = "{0}.astype('float64')"
+profile = "ndarray_int64_to_float64"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.castInt64ToUInt64"
+kind = "python_prim_inline"
+operation = "{0}.astype('uint64')"
+profile = "ndarray_int64_to_uint64"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.castRowsFloatToInt"
+kind = "python_prim_inline"
+operation = "np.asarray({0}).astype('int64')"
+profile = "ndarray_float_rows_int_cast"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.castRowsIntToFloat"
+kind = "python_prim_inline"
+operation = "np.asarray({0}).astype('float64')"
+profile = "ndarray_int_rows_float_cast"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.clipFloat"
+kind = "python_prim_method"
+operation = "clip"
+profile = "ndarray_float_clip"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.clipInt64Cells"
+kind = "python_prim_method"
+operation = "clip"
+profile = "ndarray_int64_clip"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.clipUInt64UpperBounded"
+kind = "python_prim_inline"
+operation = "np.clip({0}, 0, {1})"
+profile = "ndarray_uint64_bounded_upper_clip"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.concatAxis1Float"
+kind = "python_prim_inline"
+operation = "np.concatenate([{0}, {1}], axis=1)"
+profile = "ndarray_axis1_concat"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.constLikeRowsInt"
+kind = "python_prim_inline"
+operation = "np.full_like(np.asarray({0}), {1}, dtype='int64')"
+profile = "ndarray_native_int_full_like"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.divBroadcastPositiveFloat"
+kind = "python_prim_inline"
+operation = "np.divide(np.asarray({0}), np.asarray({1}), out=np.array({0}, copy=True), where=(np.asarray({1}) > 0))"
+profile = "ndarray_float_positive_row_broadcast_divide"
+reviewed_risks = ["multi_operation"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.divByRowsKeepdimsFloat"
+kind = "python_prim_inline"
+operation = "np.divide(np.asarray({0}), np.asarray({1}), out=np.array({0}, copy=True), where=(np.asarray({1}) != 0))"
+profile = "ndarray_float_by_row_keepdims"
+reviewed_risks = ["multi_operation"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.divScalarFloat"
+kind = "python_prim_inline"
+operation = "({0} / {1})"
+eval_context = "np.errstate(over='ignore', invalid='ignore', divide='ignore')"
+profile = "ndarray_float_scalar_multiply_divide"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.expFloat"
+kind = "python_prim_inline"
+operation = "np.exp({0})"
+eval_context = "np.errstate(over='ignore', invalid='ignore', divide='ignore')"
+profile = "ndarray_float_exponential"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.floorDivBroadcastInt64"
+kind = "python_prim_inline"
+operation = "np.floor_divide(np.asarray({0}), np.asarray({1}), out=np.zeros_like(np.asarray({0}), dtype='int64'), where=(np.asarray({1}) != 0))"
+eval_context = "np.errstate(over='ignore', invalid='ignore', divide='ignore')"
+profile = "ndarray_int64_broadcast_floor_div"
+reviewed_risks = ["multi_operation"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.floorDivBroadcastPositiveFloorWhereElseInt64"
+kind = "python_prim_inline"
+operation = "np.floor_divide(np.asarray({1}), np.asarray({2}), out=np.array(np.asarray({3}), copy=True), where=np.asarray({0}))"
+profile = "ndarray_positive_broadcast_floor_div"
+rationale = "np.array allocates a copy of elseX once and passes it as numpy floor_divide's out buffer; floor_divide updates only true mask positions and returns that buffer, preserving Lean else cells."
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.floorDivBroadcastPositiveFloorWhereInt64"
+kind = "python_prim_inline"
+operation = "np.floor_divide(np.asarray({1}), np.asarray({2}), out=np.zeros_like(np.asarray({1}), dtype='int64'), where=np.asarray({0}))"
+profile = "ndarray_positive_broadcast_floor_div"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.floorDivBroadcastPositiveInt64"
+kind = "python_prim_inline"
+operation = "np.floor_divide(np.asarray({0}), np.asarray({1}))"
+profile = "ndarray_positive_broadcast_floor_div"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.floorDivConstRowsInt"
+kind = "python_prim_inline"
+operation = "np.floor_divide(np.asarray({0}), {1}, out=np.zeros_like(np.asarray({0}), dtype='int64'), where=({1} != 0))"
+eval_context = "np.errstate(over='ignore', invalid='ignore', divide='ignore')"
+profile = "ndarray_const_int_floor_div_rows"
+reviewed_risks = ["multi_operation"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.floorDivRowsInt"
+kind = "python_prim_inline"
+operation = "np.floor_divide(np.asarray({0}), np.asarray({1}), out=np.zeros_like(np.asarray({0}), dtype='int64'), where=(np.asarray({1}) != 0))"
+eval_context = "np.errstate(over='ignore', invalid='ignore', divide='ignore')"
+profile = "ndarray_native_int_row_algorithm"
+reviewed_risks = ["multi_operation"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.floorDivScalarIntInt64"
+kind = "python_prim_inline"
+operation = "np.floor_divide(np.asarray({0}), {1}, out=np.zeros_like(np.asarray({0}), dtype='int64'), where=({1} != 0))"
+eval_context = "np.errstate(over='ignore', invalid='ignore', divide='ignore')"
+profile = "ndarray_int64_scalar_floor_div"
+reviewed_risks = ["multi_operation"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.floorDivScalarPositiveFloorInt64"
+kind = "python_prim_inline"
+operation = "np.floor_divide(np.asarray({0}), {1})"
+profile = "ndarray_int64_positive_scalar_floor_div"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.floorFloat"
+kind = "python_prim_inline"
+operation = "np.floor({0})"
+profile = "ndarray_float_floor"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.gatherRows"
+kind = "python_prim_inline"
+operation = "{0}[{2}]"
+profile = "ndarray_gather_rows"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.gtConstFloat"
+kind = "python_prim_inline"
+operation = "np.where({1} > {0}, 1.0, 0.0)"
+profile = "ndarray_float_threshold"
+reviewed_risks = ["multi_operation"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.gtConstRowsFloat"
+kind = "python_prim_inline"
+operation = "(np.asarray({0}) > {1})"
+profile = "ndarray_float_threshold"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.gtConstRowsInt"
+kind = "python_prim_inline"
+operation = "(np.asarray({0}) > {1})"
+profile = "ndarray_native_int_row_algorithm"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.histogramDDInt64"
+kind = "python_prim_inline"
+operation = "np.histogramdd(np.asarray({0}, dtype='int64'), bins={1})[0].astype('int64')"
+profile = "ndarray_histogramdd_int64"
+reviewed_risks = ["multi_operation"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.isFiniteFloat"
+kind = "python_prim_inline"
+operation = "np.isfinite({0})"
+profile = "ndarray_float_finiteness"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.leConstRowsInt"
+kind = "python_prim_inline"
+operation = "(np.asarray({0}) <= {1})"
+profile = "ndarray_native_int_row_algorithm"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.leRowsInt"
+kind = "python_prim_inline"
+operation = "(np.asarray({0}) <= np.asarray({1}))"
+profile = "ndarray_native_int_row_algorithm"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.ltRowsInt"
+kind = "python_prim_inline"
+operation = "(np.asarray({0}) < np.asarray({1}))"
+profile = "ndarray_native_int_row_algorithm"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.matMulInt64Lattice"
+kind = "python_prim_inline"
+operation = "(np.asarray({2}).astype('float64') @ np.asarray({3}).astype('float64')).astype('int64')"
+profile = "ndarray_int64_lattice_matmul"
+reviewed_risks = ["multi_operation"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.matMulRowsFloat"
+kind = "python_prim_inline"
+operation = "({1} @ {0})"
+profile = "ndarray_float_matrix_multiply"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.maxConstFloat"
+kind = "python_prim_inline"
+operation = "np.maximum({1}, {0})"
+profile = "ndarray_float_maximum_scalar"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.maxConstRowsInt"
+kind = "python_prim_inline"
+operation = "np.maximum(np.asarray({0}), {1})"
+profile = "ndarray_native_int_row_algorithm"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.maxRowsFloat"
+kind = "python_prim_inline"
+operation = "{0}.max(axis=1, initial=-np.inf)"
+profile = "ndarray_float_row_max_reduction"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.mulConstFloat"
+kind = "python_prim_inline"
+operation = "({1} * {0})"
+eval_context = "np.errstate(over='ignore', invalid='ignore', divide='ignore')"
+profile = "ndarray_float_scalar_add_subtract_multiply"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.mulElementwiseInt64"
+kind = "python_prim_inline"
+operation = "({0} * {1})"
+profile = "ndarray_same_shape_int64_multiply"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.mulElementwiseRowsInt64"
+kind = "python_prim_inline"
+operation = "({0} * {1})"
+profile = "ndarray_same_shape_int64_multiply"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.mulFloat"
+kind = "python_prim_inline"
+operation = "({0} * {1})"
+eval_context = "np.errstate(over='ignore', invalid='ignore', divide='ignore')"
+profile = "ndarray_float_same_shape_elementwise"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.mulRowsInt"
+kind = "python_prim_inline"
+operation = "(np.asarray({0}) * np.asarray({1}))"
+profile = "ndarray_native_int_row_algorithm"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.mulScalarFloat"
+kind = "python_prim_inline"
+operation = "({0} * {1})"
+eval_context = "np.errstate(over='ignore', invalid='ignore', divide='ignore')"
+profile = "ndarray_float_scalar_multiply_divide"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.mulScalarFloatToInt64"
+kind = "python_prim_inline"
+operation = "np.multiply(np.asarray({0}), {1}, out=np.empty_like(np.asarray({0}), dtype='int64'), casting='unsafe')"
+eval_context = "np.errstate(over='ignore', invalid='ignore', divide='ignore')"
+profile = "ndarray_float_mul_to_int64"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.mulScalarIntInt64"
+kind = "python_prim_inline"
+operation = "({0} * {1})"
+profile = "ndarray_int64_scalar_multiply_fit"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.orRowsBool"
+kind = "python_prim_inline"
+operation = "np.logical_or(np.asarray({0}), np.asarray({1}))"
+profile = "ndarray_native_int_row_algorithm"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.reshape"
+kind = "python_prim_inline"
+operation = "np.asarray({0}).reshape({1})"
+profile = "ndarray_same_size_reshape"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.rowMaxsKeepdimsFloat"
+kind = "python_prim_inline"
+operation = "{0}.max(axis=1, keepdims=True, initial=-np.inf)"
+profile = "ndarray_float_row_max_reduction"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.rowSelfDotInt64"
+kind = "python_prim_inline"
+operation = "np.vecdot(np.asarray({0}), np.asarray({0}), axis=1, dtype='int64')"
+profile = "ndarray_rank2_int64_row_reduction"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.rowSumsKeepdimsFloat"
+kind = "python_prim_inline"
+operation = "np.asarray({0}).sum(axis=1, keepdims=True)"
+profile = "ndarray_float_row_keepdims_sum"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.signInt64"
+kind = "python_prim_inline"
+operation = "np.sign({0})"
+profile = "ndarray_int64_unary"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.sqrtRowsFloat"
+kind = "python_prim_inline"
+operation = "np.sqrt(np.asarray({0}))"
+profile = "ndarray_float_row_sqrt"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.squareFloat"
+kind = "python_prim_inline"
+operation = "np.square({0})"
+eval_context = "np.errstate(over='ignore', invalid='ignore', divide='ignore')"
+profile = "ndarray_float_square"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.squareInt64"
+kind = "python_prim_inline"
+operation = "np.square({0})"
+profile = "ndarray_int64_unary"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.subBroadcastFloat"
+kind = "python_prim_inline"
+operation = "(np.asarray({0}) - np.asarray({1}))"
+profile = "ndarray_float_row_broadcast_subtract"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.subByRowsKeepdimsFloat"
+kind = "python_prim_inline"
+operation = "({0} - {1})"
+profile = "ndarray_float_by_row_keepdims"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.subConstFloat"
+kind = "python_prim_inline"
+operation = "({0} - {1})"
+profile = "ndarray_float_scalar_add_subtract_multiply"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.subConstRowsInt"
+kind = "python_prim_inline"
+operation = "(np.asarray({0}) - {1})"
+profile = "ndarray_native_int_row_algorithm"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.subElementwiseInt64"
+kind = "python_prim_inline"
+operation = "({0} - {1})"
+profile = "ndarray_same_shape_int64_subtract"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.subFloat"
+kind = "python_prim_inline"
+operation = "({0} - {1})"
+profile = "ndarray_float_same_shape_elementwise"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.sumColumnsInt64"
+kind = "python_prim_inline"
+operation = "np.asarray({0}).sum(axis=0, dtype='int64')"
+profile = "ndarray_axis0_int64_sum"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.sumRowsFloat"
+kind = "python_prim_inline"
+operation = "np.asarray({0}).sum(axis=1)"
+profile = "ndarray_rank2_float_row_sum"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.sumRowsInt64"
+kind = "python_prim_inline"
+operation = "np.asarray({0}).sum(axis=1, dtype='int64')"
+profile = "ndarray_rank2_int64_row_reduction"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.swapAxes01"
+kind = "python_prim_inline"
+operation = "np.swapaxes({0}, 0, 1)"
+profile = "ndarray_swap_axes_01"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.whereBroadcastFloat"
+kind = "python_prim_inline"
+operation = "np.where(np.asarray({0}), np.asarray({1}), np.asarray({2}))"
+profile = "ndarray_float_row_broadcast_where"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.whereBroadcastInt64"
+kind = "python_prim_inline"
+operation = "np.where(np.asarray({0}), np.asarray({1}), np.asarray({2}))"
+profile = "ndarray_int64_broadcast_where"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.whereFloatConstElse"
+kind = "python_prim_inline"
+operation = "np.where(np.asarray({0}), np.asarray({1}), {2})"
+profile = "ndarray_float_where"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArray.whereRowsInt"
+kind = "python_prim_inline"
+operation = "np.where(np.asarray({0}), np.asarray({1}), np.asarray({2}))"
+profile = "ndarray_native_int_row_algorithm"
+
+# -----------------------------------------------------------------------------
+# PrivJail.Raw.Numpy.Primitive | representation | direct
+[[group]]
+declaration_module = "PrivJail.Raw.Numpy.Primitive"
+backend = "representation"
+annotation_owner = "PrivJail.Raw.Numpy.Primitive"
+attachment = "direct"
+
+[[group.boundary]]
+declaration = "PrivJail.NDArrayListPrim.int64FromIntList"
+kind = "python_prim_inline"
+operation = "np.asarray({0}, dtype='int64')"
+profile = "ndarray_list_int64_representation"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArrayValue.rankAtLeast2"
+kind = "python_prim_inline"
+operation = "(2 <= len(np.asarray({0}).shape))"
+profile = "ndarray_value_rank_projection"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArrayValue.reshape"
+kind = "python_prim_inline"
+operation = "np.asarray({1}).reshape(tuple(int(s) for s in {0}))"
+profile = "ndarray_value_reshape_bridge"
+reviewed_risks = ["comprehension"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArrayValue.reshapeTo"
+kind = "python_prim_inline"
+operation = "np.asarray({0}).reshape(tuple(int(s) for s in {1}))"
+profile = "ndarray_value_reshape_bridge"
+reviewed_risks = ["comprehension"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArrayValue.shapeAtGetD"
+kind = "python_prim_inline"
+operation = "({0}.shape[{1}] if {1} < len({0}.shape) else 0)"
+profile = "ndarray_shape_getd_projection"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArrayValue.shapeTailNatProd"
+kind = "python_prim_inline"
+operation = "math.prod(np.asarray({0}).shape[1:])"
+profile = "ndarray_shape_tail_product_projection"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArrayValue.toFloat64"
+kind = "python_prim_inline"
+operation = "{0}"
+profile = "ndarray_value_typed_view_erasure"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArrayValue.toInt64"
+kind = "python_prim_inline"
+operation = "{0}"
+profile = "ndarray_value_typed_view_erasure"
+
+[[group.boundary]]
+declaration = "PrivJail.RawNDArrayValue.toUInt64"
+kind = "python_prim_inline"
+operation = "{0}"
+profile = "ndarray_value_typed_view_erasure"
+
+# -----------------------------------------------------------------------------
+# PrivJail.Raw.Pandas.Basic | representation | posthoc
+[[group]]
+declaration_module = "PrivJail.Raw.Pandas.Basic"
+backend = "representation"
+annotation_owner = "PrivJail.Raw.Pandas.Primitive"
+attachment = "posthoc"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.toRawValues"
+kind = "python_prim_inline"
+operation = "list({0}.to_numpy(dtype=object, copy=False))"
+annotation_location = "PrivJail/Raw/Pandas/Primitive.lean:54"
+profile = "raw_series_object_cells"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeriesValues.length"
+kind = "python_prim_inline"
+operation = "{0}.shape[0]"
+annotation_location = "PrivJail/Raw/Pandas/Primitive.lean:52"
+profile = "series_payload_length"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeriesValues.toBoolList"
+kind = "python_prim_inline"
+operation = "{0}"
+annotation_location = "PrivJail/Raw/Pandas/Primitive.lean:49"
+profile = "raw_series_values_payload_erasure"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeriesValues.toFloat64List"
+kind = "python_prim_inline"
+operation = "{0}"
+annotation_location = "PrivJail/Raw/Pandas/Primitive.lean:51"
+profile = "raw_series_values_payload_erasure"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeriesValues.toInt64List"
+kind = "python_prim_inline"
+operation = "{0}"
+annotation_location = "PrivJail/Raw/Pandas/Primitive.lean:47"
+profile = "raw_series_values_payload_erasure"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeriesValues.toStringList"
+kind = "python_prim_inline"
+operation = "{0}"
+annotation_location = "PrivJail/Raw/Pandas/Primitive.lean:50"
+profile = "raw_series_values_payload_erasure"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeriesValues.toUInt64List"
+kind = "python_prim_inline"
+operation = "{0}"
+annotation_location = "PrivJail/Raw/Pandas/Primitive.lean:48"
+profile = "raw_series_values_payload_erasure"
+
+[[group.boundary]]
+declaration = "PrivJail.RawValue.missing"
+kind = "python_prim_inline"
+operation = "pd.NA"
+annotation_location = "PrivJail/Raw/Pandas/Primitive.lean:45"
+profile = "pandas_missing_value"
+
+[[group.boundary]]
+declaration = "PrivJail.floatBits"
+kind = "python_prim_inline"
+operation = "{0}"
+annotation_location = "PrivJail/Raw/Pandas/Primitive.lean:43"
+profile = "float_bits_payload_erasure"
+
+[[group.boundary]]
+declaration = "PrivJail.floatOfBits"
+kind = "python_prim_inline"
+operation = "{0}"
+annotation_location = "PrivJail/Raw/Pandas/Primitive.lean:44"
+profile = "float_bits_payload_erasure"
+
+# -----------------------------------------------------------------------------
+# PrivJail.Raw.Pandas.Primitive | interop | direct
+[[group]]
+declaration_module = "PrivJail.Raw.Pandas.Primitive"
+backend = "interop"
+annotation_owner = "PrivJail.Raw.Pandas.Primitive"
+attachment = "direct"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.addIntSeriesArray"
+kind = "python_prim_inline"
+operation = "(np.asarray({0}.array, dtype='int64') + np.asarray({1}.array, dtype='int64')).tolist()"
+profile = "series_positional_addIntSeries"
+reviewed_risks = ["multi_operation"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.andBoolSeriesArray"
+kind = "python_prim_inline"
+operation = "np.logical_and(np.asarray({0}.array, dtype=bool), np.asarray({1}.array, dtype=bool)).tolist()"
+profile = "series_positional_andBoolSeries"
+reviewed_risks = ["multi_operation"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.eqIntSeriesArray"
+kind = "python_prim_inline"
+operation = "np.equal(np.asarray({0}.array, dtype='int64'), np.asarray({1}.array, dtype='int64')).tolist()"
+profile = "series_positional_eqIntSeries"
+reviewed_risks = ["multi_operation"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.floorDivIntSeriesArray"
+kind = "python_prim_inline"
+operation = "np.floor_divide(np.asarray({0}.array, dtype='int64'), np.asarray({1}.array, dtype='int64')).tolist()"
+eval_context = "np.errstate(divide='ignore', invalid='ignore', over='ignore')"
+profile = "series_positional_floor_div_int64"
+erased_proof_parameters = [{ name = "_hden", type = "\u2200 d \u2208 s2.values.toInt64List, d \u2260 0" }]
+reviewed_risks = ["multi_operation"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.geIntSeriesArray"
+kind = "python_prim_inline"
+operation = "np.greater_equal(np.asarray({0}.array, dtype='int64'), np.asarray({1}.array, dtype='int64')).tolist()"
+profile = "series_positional_geIntSeries"
+reviewed_risks = ["multi_operation"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.gtIntSeriesArray"
+kind = "python_prim_inline"
+operation = "np.greater(np.asarray({0}.array, dtype='int64'), np.asarray({1}.array, dtype='int64')).tolist()"
+profile = "series_positional_gtIntSeries"
+reviewed_risks = ["multi_operation"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.leIntSeriesArray"
+kind = "python_prim_inline"
+operation = "np.less_equal(np.asarray({0}.array, dtype='int64'), np.asarray({1}.array, dtype='int64')).tolist()"
+profile = "series_positional_leIntSeries"
+reviewed_risks = ["multi_operation"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.ltIntSeriesArray"
+kind = "python_prim_inline"
+operation = "np.less(np.asarray({0}.array, dtype='int64'), np.asarray({1}.array, dtype='int64')).tolist()"
+profile = "series_positional_ltIntSeries"
+reviewed_risks = ["multi_operation"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.mulIntSeriesArray"
+kind = "python_prim_inline"
+operation = "(np.asarray({0}.array, dtype='int64') * np.asarray({1}.array, dtype='int64')).tolist()"
+profile = "series_positional_mulIntSeries"
+reviewed_risks = ["multi_operation"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.neIntSeriesArray"
+kind = "python_prim_inline"
+operation = "np.not_equal(np.asarray({0}.array, dtype='int64'), np.asarray({1}.array, dtype='int64')).tolist()"
+profile = "series_positional_neIntSeries"
+reviewed_risks = ["multi_operation"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.orBoolSeriesArray"
+kind = "python_prim_inline"
+operation = "np.logical_or(np.asarray({0}.array, dtype=bool), np.asarray({1}.array, dtype=bool)).tolist()"
+profile = "series_positional_orBoolSeries"
+reviewed_risks = ["multi_operation"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.subIntSeriesArray"
+kind = "python_prim_inline"
+operation = "(np.asarray({0}.array, dtype='int64') - np.asarray({1}.array, dtype='int64')).tolist()"
+profile = "series_positional_subIntSeries"
+reviewed_risks = ["multi_operation"]
+
+[[group.boundary]]
+declaration = "PrivJail.SeriesPrim.clipFloatView"
+kind = "python_prim_method"
+operation = "clip"
+profile = "float_view_clip"
+
+[[group.boundary]]
+declaration = "PrivJail.SeriesPrim.floatViewToInt64"
+kind = "python_prim_inline"
+operation = "{0}.astype('int64')"
+profile = "float_view_to_int64"
+
+[[group.boundary]]
+declaration = "PrivJail.SeriesPrim.mulConstFloatView"
+kind = "python_prim_inline"
+operation = "({1} * {0})"
+profile = "float_view_scalar_multiply"
+
+# -----------------------------------------------------------------------------
+# PrivJail.Raw.Pandas.Primitive | pandas | direct
+[[group]]
+declaration_module = "PrivJail.Raw.Pandas.Primitive"
+backend = "pandas"
+annotation_owner = "PrivJail.Raw.Pandas.Primitive"
+attachment = "direct"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.appendColumnByNameCore"
+kind = "python_prim_inline"
+operation = "{1}.copy(deep=False).pipe(lambda _df: (_df.insert(_df.shape[1], {0}, {2}.array, allow_duplicates=True), _df)[1])"
+profile = "dataframe_append_column_positionally"
+reviewed_risks = ["lambda", "multi_operation", "mutation", "pipeline"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.astypeInt64"
+kind = "python_prim_inline"
+operation = "{0}.astype('int64')"
+profile = "dataframe_astype_int64"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.colBoolSeries"
+kind = "python_prim_inline"
+operation = "{1}.iloc[:, {0}]"
+profile = "dataframe_typed_column_projection"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.colFloat64Series"
+kind = "python_prim_inline"
+operation = "{1}.iloc[:, {0}]"
+profile = "dataframe_typed_column_projection"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.colInt64Series"
+kind = "python_prim_inline"
+operation = "{1}.iloc[:, {0}]"
+profile = "dataframe_typed_column_projection"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.colNullableBoolSeries"
+kind = "python_prim_inline"
+operation = "{1}.iloc[:, {0}]"
+profile = "dataframe_typed_column_projection"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.colNullableFloat64Series"
+kind = "python_prim_inline"
+operation = "{1}.iloc[:, {0}]"
+profile = "dataframe_typed_column_projection"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.colNullableInt64Series"
+kind = "python_prim_inline"
+operation = "{1}.iloc[:, {0}]"
+profile = "dataframe_typed_column_projection"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.colNullableStringSeries"
+kind = "python_prim_inline"
+operation = "{1}.iloc[:, {0}]"
+profile = "dataframe_typed_column_projection"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.colNullableUInt64Series"
+kind = "python_prim_inline"
+operation = "{1}.iloc[:, {0}]"
+profile = "dataframe_typed_column_projection"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.colStringSeries"
+kind = "python_prim_inline"
+operation = "{1}.iloc[:, {0}]"
+profile = "dataframe_typed_column_projection"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.colUInt64Series"
+kind = "python_prim_inline"
+operation = "{1}.iloc[:, {0}]"
+profile = "dataframe_typed_column_projection"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.dropna"
+kind = "python_prim_inline"
+operation = "{0}.dropna()"
+profile = "dataframe_dropna"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.groupbyGetGroup"
+kind = "python_prim_inline"
+operation = "{2}[{2}.iloc[:, {0}] == {1}]"
+profile = "dataframe_group_filter"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.groupbyHeadK"
+kind = "python_prim_inline"
+operation = "{2}.groupby({2}.iloc[:, {0}], dropna=False).head({1})"
+profile = "dataframe_groupby_head"
+reviewed_risks = ["multi_operation", "pipeline"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.groupbySizeByCols2Terminal"
+kind = "python_prim_inline"
+operation = "{2}.groupby([{2}.iloc[:, {0}], {2}.iloc[:, {1}]], observed=True, sort=False).size()"
+profile = "dataframe_two_key_group_size_grid"
+reviewed_risks = ["multi_operation", "pipeline"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.groupbySizeObserved"
+kind = "python_prim_inline"
+operation = "{1}.groupby({1}.iloc[:, {0}], observed=True, sort=False).size()"
+profile = "dataframe_observed_group_size"
+reviewed_risks = ["multi_operation", "pipeline"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.groupbySumObserved"
+kind = "python_prim_inline"
+operation = "{1}.iloc[:, np.arange({1}.shape[1]) != {0}].groupby({1}.iloc[:, {0}], observed=True, sort=False).sum()"
+profile = "dataframe_observed_group_sum"
+reviewed_risks = ["multi_operation", "pipeline"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.headRows"
+kind = "python_prim_inline"
+operation = "{1}.head({0})"
+profile = "dataframe_head_rows"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.maskRowsBySeriesCore"
+kind = "python_prim_inline"
+operation = "{0}.iloc[{1}.values]"
+profile = "dataframe_positional_mask"
+reviewed_risks = []
+rationale = "Derived performs positional truncation and bool materialization; this core performs one positional iloc selection on equal-length inputs."
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.nrows"
+kind = "python_prim_inline"
+operation = "{0}.shape[0]"
+profile = "dataframe_row_count"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.reindexColumnsByStrings"
+kind = "python_prim_inline"
+operation = "{2}.reindex({0}, axis='columns', fill_value={1})"
+profile = "dataframe_unique_columns_reindex"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.reindexRowsByRawValues"
+kind = "python_prim_inline"
+operation = "{2}.reindex({0}, fill_value={1})"
+profile = "dataframe_unique_index_row_reindex"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.resetIndex"
+kind = "python_prim_inline"
+operation = "{0}.reset_index(drop=True)"
+profile = "dataframe_reset_index"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.selectColumns"
+kind = "python_prim_inline"
+operation = "{1}.iloc[:, {0}]"
+profile = "dataframe_positional_column_selection"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.setColumnByIndexCore"
+kind = "python_prim_inline"
+operation = "{1}.copy(deep=False).pipe(lambda _df: (_df.isetitem({0}, {2}.array), _df)[1])"
+profile = "dataframe_set_column_positionally"
+reviewed_risks = ["lambda", "multi_operation", "mutation", "pipeline"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.sortValuesByInt64Targets"
+kind = "python_prim_inline"
+operation = "{2}.sort_values(by={1}, kind='stable')"
+profile = "dataframe_stable_int64_sort"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.squareInt"
+kind = "python_prim_inline"
+operation = "({0} * {0})"
+profile = "dataframe_int64_square"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.sumInt64Series"
+kind = "python_prim_inline"
+operation = "{0}.sum()"
+profile = "dataframe_columnwise_int64_sum"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.sumRowsInt64"
+kind = "python_prim_inline"
+operation = "{0}.sum(axis=1)"
+profile = "dataframe_int64_row_sum"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.tailRows"
+kind = "python_prim_inline"
+operation = "{1}.tail({0})"
+profile = "dataframe_tail_rows"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.toFloat64NDArray"
+kind = "python_prim_inline"
+operation = "{0}.iloc[:, :{1}].to_numpy(dtype='float64', copy=True)"
+profile = "dataframe_all_float_to_float64_ndarray"
+
+[[group.boundary]]
+declaration = "PrivJail.RawDataFrame.toInt64NDArray"
+kind = "python_prim_inline"
+operation = "{0}.iloc[:, :{1}].to_numpy(dtype='int64', copy=True)"
+profile = "dataframe_all_int_to_int64_ndarray"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.absInt"
+kind = "python_prim_inline"
+operation = "{0}.abs()"
+profile = "series_int64_scalar_arithmetic"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.addConstFloat"
+kind = "python_prim_inline"
+operation = "({1} + {0})"
+profile = "series_float_scalar_add_multiply"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.addConstInt"
+kind = "python_prim_inline"
+operation = "({1} + {0})"
+profile = "series_int64_scalar_arithmetic"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.andConstBool"
+kind = "python_prim_inline"
+operation = "({1} & {0})"
+profile = "series_bool_scalar_logic"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.astypeInt64FromBool"
+kind = "python_prim_inline"
+operation = "{0}.astype('int64')"
+profile = "series_astype_bool_to_int64"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.astypeInt64FromInt64"
+kind = "python_prim_inline"
+operation = "{0}.astype('int64')"
+profile = "series_astype_int64_identity"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.astypeInt64FromUInt64"
+kind = "python_prim_inline"
+operation = "{0}.astype('int64')"
+profile = "series_astype_uint64_to_int64"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.betweenInt"
+kind = "python_prim_inline"
+operation = "{2}.between({0}, {1})"
+profile = "series_int64_clip_between"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.clipFloat"
+kind = "python_prim_inline"
+operation = "{2}.clip({0}, {1})"
+profile = "series_float_clip"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.clipInt"
+kind = "python_prim_inline"
+operation = "{2}.clip({0}, {1})"
+profile = "series_int64_clip_between"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.crosstabObservedStringColumnsCore"
+kind = "python_prim_inline"
+operation = "pd.crosstab({0}, {1}, values=None, rownames=None, colnames=None, aggfunc=None, margins=False, margins_name='All', dropna=True, normalize=False)"
+profile = "series_observed_string_crosstab"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.cutIntNullableBins"
+kind = "python_prim_inline"
+operation = "pd.cut({1}, bins={0}, right=False, labels=False).astype('UInt64')"
+profile = "series_cut_nullable_uint64"
+reviewed_risks = ["multi_operation", "pipeline"]
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.cutIntNullableFloatLabelsBins"
+kind = "python_prim_inline"
+operation = "pd.cut({2}, bins={0}, right=False, labels={1})"
+profile = "series_cut_float_labels"
+reviewed_risks = []
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.eqConstBool"
+kind = "python_prim_inline"
+operation = "({1} == {0})"
+profile = "series_bool_scalar_equality"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.eqConstInt"
+kind = "python_prim_inline"
+operation = "({1} == {0})"
+profile = "series_int64_scalar_comparison"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.eqConstString"
+kind = "python_prim_inline"
+operation = "({1} == {0})"
+profile = "series_string_scalar_equality"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.eqConstUInt64"
+kind = "python_prim_inline"
+operation = "({1} == {0})"
+profile = "series_uint64_scalar_comparison"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.floorFloat"
+kind = "python_prim_inline"
+operation = "np.floor({0})"
+profile = "series_float_floor"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.forgetCategories"
+kind = "python_prim_inline"
+operation = "{0}.astype('object')"
+profile = "series_category_to_object_bridge"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.geConstFloat"
+kind = "python_prim_inline"
+operation = "({1} >= {0})"
+profile = "series_float_scalar_comparison"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.geConstInt"
+kind = "python_prim_inline"
+operation = "({1} >= {0})"
+profile = "series_int64_scalar_comparison"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.geConstUInt64"
+kind = "python_prim_inline"
+operation = "({1} >= {0})"
+profile = "series_uint64_scalar_comparison"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.gtConstFloat"
+kind = "python_prim_inline"
+operation = "({1} > {0})"
+profile = "series_float_scalar_comparison"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.gtConstInt"
+kind = "python_prim_inline"
+operation = "({1} > {0})"
+profile = "series_int64_scalar_comparison"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.gtConstUInt64"
+kind = "python_prim_inline"
+operation = "({1} > {0})"
+profile = "series_uint64_scalar_comparison"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.leConstFloat"
+kind = "python_prim_inline"
+operation = "({1} <= {0})"
+profile = "series_float_scalar_comparison"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.leConstInt"
+kind = "python_prim_inline"
+operation = "({1} <= {0})"
+profile = "series_int64_scalar_comparison"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.leConstUInt64"
+kind = "python_prim_inline"
+operation = "({1} <= {0})"
+profile = "series_uint64_scalar_comparison"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.ltConstFloat"
+kind = "python_prim_inline"
+operation = "({1} < {0})"
+profile = "series_float_scalar_comparison"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.ltConstInt"
+kind = "python_prim_inline"
+operation = "({1} < {0})"
+profile = "series_int64_scalar_comparison"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.ltConstUInt64"
+kind = "python_prim_inline"
+operation = "({1} < {0})"
+profile = "series_uint64_scalar_comparison"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.materializeBool"
+kind = "python_prim_inline"
+operation = "{0}.astype('bool')"
+profile = "series_materialize_bool"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.materializeFloat64"
+kind = "python_prim_inline"
+operation = "{0}.astype('float64')"
+profile = "series_materialize_float64"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.materializeInt64"
+kind = "python_prim_inline"
+operation = "{0}.astype('int64')"
+profile = "series_materialize_int64"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.materializeUInt64"
+kind = "python_prim_inline"
+operation = "{0}.astype('uint64')"
+profile = "series_materialize_uint64"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.maxInt64"
+kind = "python_prim_inline"
+operation = "(0 if len({0}) == 0 else int(max(0, {0}.max())))"
+profile = "series_nonnegative_int64_max"
+reviewed_risks = ["multi_operation"]
+reviewed_raw_python_semantics = ["builtin:int", "builtin:len", "builtin:max", "control:ternary"]
+rationale = "The scalar bridge intentionally totalizes the empty reduction and clamps the modeled nonnegative maximum before converting it to a Python integer."
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.mulConstFloat"
+kind = "python_prim_inline"
+operation = "({1} * {0})"
+profile = "series_float_scalar_add_multiply"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.mulConstInt"
+kind = "python_prim_inline"
+operation = "({1} * {0})"
+profile = "series_int64_scalar_arithmetic"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.neConstBool"
+kind = "python_prim_inline"
+operation = "({1} != {0})"
+profile = "series_bool_scalar_equality"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.neConstInt"
+kind = "python_prim_inline"
+operation = "({1} != {0})"
+profile = "series_int64_scalar_comparison"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.neConstString"
+kind = "python_prim_inline"
+operation = "({1} != {0})"
+profile = "series_string_scalar_equality"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.neConstUInt64"
+kind = "python_prim_inline"
+operation = "({1} != {0})"
+profile = "series_uint64_scalar_comparison"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.negInt"
+kind = "python_prim_inline"
+operation = "(-{0})"
+profile = "series_int64_scalar_arithmetic"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.notBool"
+kind = "python_prim_inline"
+operation = "(~{0})"
+profile = "series_bool_scalar_logic"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.orConstBool"
+kind = "python_prim_inline"
+operation = "({1} | {0})"
+profile = "series_bool_scalar_logic"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.reindexByRawIndex"
+kind = "python_prim_inline"
+operation = "{2}.reindex({0}, fill_value={1})"
+profile = "series_unique_raw_index_reindex"
+erased_proof_parameters = [{ name = "_hunique", type = "RawSeries.IndexUnique s" }]
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.reindexByRawValues"
+kind = "python_prim_inline"
+operation = "{2}.reindex({0}, fill_value={1})"
+profile = "series_unique_index_reindex"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.rename"
+kind = "python_prim_inline"
+operation = "{1}.rename({0})"
+profile = "series_rename"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.resetIndex"
+kind = "python_prim_inline"
+operation = "{0}.reset_index(drop=True)"
+profile = "series_reset_index"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.setAxisFrom"
+kind = "python_prim_inline"
+operation = "{0}.set_axis({1}.index)"
+profile = "series_set_axis_from"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.subConstInt"
+kind = "python_prim_inline"
+operation = "({1} - {0})"
+profile = "series_int64_scalar_arithmetic"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.sumInt64"
+kind = "python_prim_inline"
+operation = "int({0}.sum())"
+profile = "series_int64_sum"
+reviewed_raw_python_semantics = ["builtin:int"]
+rationale = "pandas returns a NumPy int64 reduction scalar under the admitted fit guard; int materializes that exact signed value as the Lean/Python integer result."
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.takeRows"
+kind = "python_prim_inline"
+operation = "{1}.iloc[:{0}]"
+profile = "series_positional_prefix"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.valueCountsObserved"
+kind = "python_prim_inline"
+operation = "{0}.value_counts(sort=False, dropna=False)"
+profile = "series_observed_value_counts"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.whereConstInt"
+kind = "python_prim_inline"
+operation = "{2}.where({0}, {1})"
+profile = "series_where_int64"
+
+# -----------------------------------------------------------------------------
+# PrivJail.Raw.Pandas.Primitive | representation | direct
+[[group]]
+declaration_module = "PrivJail.Raw.Pandas.Primitive"
+backend = "representation"
+annotation_owner = "PrivJail.Raw.Pandas.Primitive"
+attachment = "direct"
+
+[[group.boundary]]
+declaration = "PrivJail.RawIndex.multiIndexFromProduct"
+kind = "python_prim_inline"
+operation = "pd.MultiIndex.from_product([{0}, {1}], names=[{2}, {3}])"
+profile = "dataframe_multiindex_product"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.toPositionalValues"
+kind = "python_prim_inline"
+operation = "np.asarray({0})"
+profile = "series_positional_values"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.withBoolValues"
+kind = "python_prim_inline"
+operation = "pd.Series({1}, index={0}.index, name={0}.name, dtype='bool')"
+profile = "series_replace_bool_payload"
+
+[[group.boundary]]
+declaration = "PrivJail.RawSeries.withInt64Values"
+kind = "python_prim_inline"
+operation = "pd.Series({1}, index={0}.index, name={0}.name, dtype='int64')"
+profile = "series_replace_int64_payload"
+
+[[group.boundary]]
+declaration = "PrivJail.SeriesPrim.toFloatView"
+kind = "python_prim_inline"
+operation = "{0}.astype('float64')"
+profile = "series_float_view_materialization"
+
+[[group.boundary]]
+declaration = "PrivJail.rawDataFrameColumnNames"
+kind = "python_prim_inline"
+operation = "list({0}.columns)"
+profile = "dataframe_column_labels"

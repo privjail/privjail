@@ -34,7 +34,9 @@ from privjail.jax.call_batch import (
 from privjail.jax.mechanism import (
     gaussian_mechanism as trusted_gaussian_mechanism,
 )
-from privjail.realexpr import joint_l2_max
+from privjail import runtime
+from privjail.jax.domain import ArrayDomain
+from privjail.jax.realexpr import joint_l2_max
 
 
 def _private_array(
@@ -47,16 +49,32 @@ def _private_array(
     if accountant is None:
         accountant = pj.ApproxDPAccountant()
         accountant.set_as_root(name=f"jax-test-{uuid.uuid4()}")
-    numpy_array = pnp.PrivNDArray(
+    return pjx.PrivArray(
         np.asarray(value, dtype=np.float32),
-        distance=pj.RealExpr(1),
+        distance=pjx.RealExpr(1),
         privacy_axis=privacy_axis,
-        domain=pnp.NDArrayDomain(value_range=value_range),
+        domain=ArrayDomain(value_range=value_range),
         accountant=accountant,
     )
-    result = pjx.asarray(numpy_array)
-    assert isinstance(result, pjx.PrivArray)
-    return result
+
+
+def _verified_private_array(
+    value: np.ndarray[Any, Any],
+    domain: Any,
+    accountant: pj.Accountant[Any],
+    align: int | None = None,
+) -> pj.PrivNDArray:
+    if align is None:
+        align = runtime.counter
+        runtime.counter += 1
+    return pnp.PrivNDArray(
+        value,
+        pshape=[pj.record(), *(pj.shapeFixed(n) for n in value.shape[1:])],
+        align=align,
+        bound=1,
+        domain=domain,
+        accountant=accountant,
+    )
 
 
 def _host(value: jax.Array) -> np.ndarray[Any, Any]:
@@ -108,11 +126,10 @@ _mnist_per_example_gradients = jax.vmap(
 def test_asarray_converts_dtype_before_jax_preprocessing() -> None:
     accountant = pj.ApproxDPAccountant()
     accountant.set_as_root(name=f"jax-asarray-{uuid.uuid4()}")
-    numpy_private = pnp.PrivNDArray(
-        np.arange(6, dtype=np.uint8).reshape(3, 2),
-        distance=pj.RealExpr(1),
-        privacy_axis=0,
-        accountant=accountant,
+    numpy_private = _verified_private_array(
+        np.arange(6, dtype=np.uint64).reshape(3, 2),
+        pj.ndDomainUInt64(),
+        accountant,
     )
 
     private = pjx.asarray(numpy_private, dtype=jnp.float32)
@@ -1896,3 +1913,70 @@ def test_jit_accepts_concrete_private_batch_sizes(
 
     assert isinstance(result, pjx.PrivArray)
     np.testing.assert_allclose(_host(result._value), expected)
+
+
+def test_asarray_converts_verified_domain_alignment_and_accountant() -> None:
+    accountant = pj.ApproxDPAccountant(budget_limit=(10.0, 1e-3))
+    accountant.set_as_root(name=f"jax-verified-{uuid.uuid4()}")
+    align = runtime.counter
+    runtime.counter += 1
+    x = _verified_private_array(
+        np.ones((4, 3)),
+        pj.ndDomainFloat64(finite=True, linf=1.0, l2=2.0),
+        accountant,
+        align,
+    )
+    y = _verified_private_array(
+        np.ones((4,)),
+        pj.ndDomainFloat64(finite=True, linf=1.0),
+        accountant,
+        align,
+    )
+    other = _verified_private_array(
+        np.ones((4,)),
+        pj.ndDomainFloat64(finite=True, l1=3.0),
+        accountant,
+    )
+
+    private_x = pjx.asarray(x)
+    private_y = pjx.asarray(y)
+    private_other = pjx.asarray(other)
+    assert private_x.domain.norm_type == "l2"
+    assert private_x.domain.norm_bound == pytest.approx(2.0)
+    assert private_x.domain.value_range == (-1.0, 1.0)
+    assert private_y.domain.norm_bound is None
+    assert private_other.domain.norm_type == "l1"
+    assert private_other.domain.value_range is None
+    assert private_x.accountant is accountant
+    assert private_x.alignment_signature == private_y.alignment_signature
+    assert private_x.alignment_signature != private_other.alignment_signature
+
+    with pj.RDP(
+        [private_x, private_y],
+        alpha=[2, 4, 8, 16, 32, 64],
+        budget_limit=(5.0, 1e-5),
+        prepaid=True,
+    ):
+        assert isinstance(private_x.accountant, pj.RDPAccountant)
+        sampled_x, _sampled_y = pj.sample(private_x, private_y, q=0.5)
+        gradient_sum = pj.clip_norm(sampled_x, 1.0).sum(axis=0)
+        released = pj.gaussian_mechanism(gradient_sum, scale=8.0)
+        assert released.shape == (3,)
+        eps, delta = private_x.accountant.parent.budget_spent
+        assert 0.0 < eps < 5.0
+        assert delta == pytest.approx(1e-5)
+    assert private_x.accountant is accountant
+
+
+def test_asarray_requires_one_record_axis() -> None:
+    accountant = pj.ApproxDPAccountant()
+    accountant.set_as_root(name=f"jax-no-record-{uuid.uuid4()}")
+    public_shape = pnp.PrivNDArray(
+        np.ones((2, 2)),
+        pshape=[pj.shapeFixed(2), pj.shapeFixed(2)],
+        bound=1,
+        domain=pj.ndDomainFloat64(finite=True),
+        accountant=accountant,
+    )
+    with pytest.raises(pj.DPError, match="record axis"):
+        pjx.asarray(public_shape)

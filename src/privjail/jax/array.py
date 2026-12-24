@@ -21,13 +21,18 @@ import egrpc
 import jax
 import jax.numpy as jnp
 
+from ..accountant import get_accountant
 from ..accountants import Accountant
-from ..array_base import PrivArrayBase, SensitiveDimInt
-from ..numpy import NDArrayDomain, PrivNDArray
-from ..numpy.util import PrivShape
-from ..prisoner import Prisoner
-from ..realexpr import RealExpr
-from .domain import ArrayDomain
+from ..numpy.array import PrivNDArray
+from ..numpy.domain import ndDomainFloat64, ndDomainInt64, ndDomainUInt64
+from ..runtime import some
+from ..shape import record_axis
+from ..util import DPError
+from .alignment import AlignmentSignature, new_alignment_signature
+from .array_base import PrivArrayBase, PrivShape, SensitiveDimInt
+from .prisoner import Prisoner
+from .realexpr import RealExpr
+from .domain import ArrayDomain, NDArrayDomain
 
 
 @egrpc.remoteclass
@@ -293,30 +298,66 @@ class SensitiveArray(Prisoner[jax.Array]):
         return "<*** (sensitive jax.Array)>"
 
 
+# The verified core identifies rows that stay aligned by an integer; arrays
+# converted from the same alignment share one JAX alignment signature.
+_alignment_signatures: dict[int, AlignmentSignature] = {}
+
+
+def _alignment_signature_for(align: int) -> AlignmentSignature:
+    signature = _alignment_signatures.get(align)
+    if signature is None:
+        signature = new_alignment_signature()
+        _alignment_signatures[align] = signature
+    return signature
+
+
+def _optional_bound(value: Any) -> float | None:
+    return float(value.payload) if isinstance(value, some) else None
+
+
+def _array_domain(domain: Any) -> ArrayDomain:
+    """Per-record norm and value bounds of a verified ndarray domain."""
+    linf = _optional_bound(domain.linf)
+    if isinstance(domain, ndDomainUInt64):
+        return ArrayDomain(value_range=None if linf is None else (0.0, linf))
+    if not isinstance(domain, (ndDomainInt64, ndDomainFloat64)):
+        raise TypeError(f"Unsupported ndarray domain: {type(domain).__name__}.")
+    value_range = None if linf is None else (-linf, linf)
+    for norm_type in ("l2", "l1"):
+        bound = _optional_bound(getattr(domain, norm_type))
+        if bound is not None:
+            return ArrayDomain(
+                norm_type=norm_type,
+                norm_bound=RealExpr(bound),
+                value_range=value_range,
+            )
+    return ArrayDomain(value_range=value_range)
+
+
 @egrpc.function
 def _asarray_from_numpy(
     array: PrivNDArray,
     dtype: str | None,
 ) -> PrivArray:
-    return PrivArray(
+    try:
+        privacy_axis = record_axis(array._pshape)
+    except ValueError as e:
+        raise DPError(str(e)) from e
+    accountant = get_accountant(array)
+    if accountant is None:
+        raise DPError("A private ndarray must have an accountant.")
+    result = PrivArray(
         value=jnp.asarray(
-            array._value,
+            array._storage.value,  # type: ignore[attr-defined]
             dtype=None if dtype is None else jnp.dtype(dtype),
         ),
-        distance=array._distance,
-        privacy_axis=array._privacy_axis,
-        domain=ArrayDomain(
-            norm_type=array._domain.norm_type,
-            norm_bound=(
-                None
-                if array._domain.norm_bound is None
-                else RealExpr(array._domain.norm_bound)
-            ),
-            value_range=array._domain.value_range,
-        ),
-        parents=[array],
-        keep_alignment=True,
+        distance=RealExpr(array._bound),
+        privacy_axis=privacy_axis,
+        domain=_array_domain(array._domain),
+        accountant=accountant,
     )
+    result._alignment_signature = _alignment_signature_for(array._align)
+    return result
 
 
 @overload

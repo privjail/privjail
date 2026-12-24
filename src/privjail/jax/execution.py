@@ -23,8 +23,8 @@ import jax
 
 from ..accountants import Accountant, RDPAccountant, RDPSubsamplingAccountant
 from ..accountants.util import accounting_trace
-from ..alignment import AlignmentSignature, new_alignment_signature
-from ..realexpr import RealExpr, bind_l2_variables
+from .alignment import AlignmentSignature, new_alignment_signature
+from .realexpr import RealExpr, bind_l2_variables
 from ..util import DPError
 from .array import PrivArray, SensitiveArray
 from .call_batch import (

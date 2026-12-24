@@ -24,8 +24,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from ..alignment import AlignmentSignature
-from ..prisoner import Prisoner
+from .alignment import AlignmentSignature
+from .prisoner import Prisoner
 from .array import PrivArray, SensitiveArray
 from .call_batch import InputValue
 from .execution import JitComputation, jit_computation

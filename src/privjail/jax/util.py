@@ -14,17 +14,30 @@
 
 from __future__ import annotations
 
+import secrets
 from typing import TYPE_CHECKING, Any
 
 import egrpc
 import jax
 import jax.numpy as jnp
 import numpy as np
+import numpy.typing as npt
 
 from ..util import DPError
 
 if TYPE_CHECKING:
     from .array import PrivArray
+
+
+def _secure_poisson_mask(size: int, q: float) -> npt.NDArray[np.bool_]:
+    if q == 1.0:
+        return np.ones(size, dtype=np.bool_)
+    threshold = min(int(q * (1 << 64)), (1 << 64) - 1)
+    samples = np.frombuffer(
+        secrets.token_bytes(8 * size),
+        dtype=np.uint64,
+    )
+    return samples < np.uint64(threshold)
 
 
 @egrpc.dataclass

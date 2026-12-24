@@ -25,13 +25,16 @@ import privjail.jax as pjx
 import privjail.numpy as pnp
 
 def load_mnist_data():
-    train_data_path = Path("data/mnist/train.npz")
-    train_schema_path = Path("examples/schema/mnist.json")
-    test_data_path = Path("data/mnist/test.npz")
+    # Resolve data paths relative to this example file. In remote mode, the
+    # schema and budget come from the server's privjail.json instead.
+    example_dir = Path(__file__).resolve().parent
+    train_data_path = example_dir / "data/mnist/train.npz"
+    train_schema_path = example_dir / "schema/mnist.json"
+    test_data_path = example_dir / "data/mnist/test.npz"
 
-    if not train_data_path.exists() or not test_data_path.exists():
+    if not test_data_path.exists():
         raise FileNotFoundError(
-            f"Dataset not found: {train_data_path} / {test_data_path}. Run: uv run python examples/download_dataset_mnist.py"
+            f"Dataset not found: {test_data_path}. Run: uv run python examples/download_dataset_mnist.py"
         )
 
     train = pnp.load(str(train_data_path), schema_path=str(train_schema_path))
@@ -127,7 +130,7 @@ def main():
     rng = jax.random.key(args.seed)
 
     x_train, y_train, x_test, y_test, n = load_mnist_data()
-    x_train = x_train.reshape(n, -1)
+    x_train = x_train.reshape(-1, 28*28)
     x_test = x_test.reshape(x_test.shape[0], -1)
     x_train = x_train / 255.0
     x_test = x_test / 255.0

@@ -14,8 +14,9 @@ privjail.datapath); it sends paths under PATH. For this session it:
   3. mounts PATH read-only at a private, per-session mount point
      (--mnt-root/<pid>/<n>, never shown to the client);
   4. runs the privjail dataserver with the PATH -> mount point table, so the
-     client opens "PATH/file" and nothing outside the table (budgets are
-     named by PATH with ~ expanded);
+     client opens "PATH/file" for the files listed in PATH/privjail.json and
+     nothing else (budgets are named by PATH with ~ expanded, and kept in
+     the --ledger file across sessions);
   5. when the dataserver exits, or the ssh session ends (EOF on stdin), stops
      the dataserver and unmounts everything it mounted.
 
@@ -182,6 +183,8 @@ def main() -> None:
     parser.add_argument("--mnt-root", default="~/.privjail/mnt",
                         help="where per-session mount points are made (default: ~/.privjail/mnt)")
     parser.add_argument("--port", type=int, default=0, help="dataserver port (default: any free port)")
+    parser.add_argument("--ledger", default="~/.privjail/ledger.sqlite3",
+                        help="where budgets spent are kept across sessions (default: ~/.privjail/ledger.sqlite3)")
     args = parser.parse_args()
 
     words = shlex.split(os.environ.get("SSH_ORIGINAL_COMMAND", "")) or args.dirs
@@ -217,7 +220,8 @@ def main() -> None:
         log("launching the data server for " + ", ".join(requests))
         server = subprocess.Popen(
             [sys.executable, "-m", "privjail.server.dataserver", str(args.port),
-             *[x for asked, (real, canon) in roots.items() for x in ("--root", asked, real, canon)]],
+             *[x for asked, (real, canon) in roots.items() for x in ("--root", asked, real, canon)],
+             "--ledger", os.path.expanduser(args.ledger)],
             stdin=subprocess.DEVNULL,
         )
 

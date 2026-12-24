@@ -25,8 +25,8 @@ import jax.numpy as jnp
 from jax.experimental import io_callback
 import numpy as np
 
-from ..mechanism import spend_gaussian
-from ..realexpr import joint_l2_max
+from .scalar_mechanism import spend_gaussian
+from .realexpr import joint_l2_max
 from ..util import DPError
 from .array import SensitiveArray
 

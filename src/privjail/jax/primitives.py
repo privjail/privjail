@@ -21,13 +21,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from ..alignment import (
+from .alignment import (
     assert_alignment_signature,
     assert_normalized_distance,
     assert_privacy_axis,
     reshape_alignment_signature,
 )
-from ..array_base import SensitiveDimInt
+from .array_base import SensitiveDimInt
 from ..util import DPError
 from .array import PrivArray, SensitiveArray
 from .domain import ArrayDomain

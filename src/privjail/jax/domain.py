@@ -16,7 +16,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..realexpr import RealExpr
+import egrpc
+
+from .realexpr import RealExpr
 
 
 ValueRange = tuple[float | None, float | None] | None
@@ -29,4 +31,12 @@ class ArrayDomain:
     value_range: ValueRange = None
 
 
-__all__ = ["ArrayDomain"]
+@egrpc.dataclass
+class NDArrayDomain:
+    """Public view of an ArrayDomain."""
+    norm_type   : str          = "l1"
+    norm_bound  : float | None = None
+    value_range : ValueRange   = None
+
+
+__all__ = ["ArrayDomain", "NDArrayDomain"]

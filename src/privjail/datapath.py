@@ -2,8 +2,8 @@
 
 A session opened with mounts={R: L} (local_session, spawn_session,
 gateway_session) makes directory R -- wherever the data server runs --
-appear to privjail's file-reading functions (read_csv, load, and their
-schema files) as the client's local directory L, like `mount R L`:
+appear to privjail's file-reading functions (read_csv, load) as the
+client's local directory L, like `mount R L`:
 
   - L must be an existing, empty local directory; mount points may not be
     nested or repeated. Only privjail's functions see R there -- `ls L`
@@ -12,23 +12,26 @@ schema files) as the client's local directory L, like `mount R L`:
     functions is made absolute against the current directory at call time,
     must lie under some L, and is sent as the corresponding path under R.
     The server never learns L.
-  - server side (`resolve`, `canonical`): holds {R: (real directory,
-    canonical name)} and opens nothing outside it. The real directory is
-    where R is actually available (on the gateway, a hidden per-session
-    mount point); the canonical name is R's absolute path (on the gateway,
-    with ~ expanded), used to name budgets, so they follow the data, not
-    where or how the client mounted it.
+  - server side (`match_root`): holds {R: (real directory, canonical
+    name)} and opens nothing outside it. The real directory is where R is
+    actually available (on the gateway, a hidden per-session mount point);
+    the canonical name is R's absolute path (on the gateway, with ~
+    expanded), used to name budgets, so they follow the data, not where or
+    how the client mounted it.
 
-Without mounts, paths are passed and opened as given (unchanged behavior;
-also for connect_session, which does not take mounts).
+Which files under R can be read, with which schema and budget, is decided
+by the data owner's privjail.json in R (see privjail.dataset_registry);
+client-side schema and budget arguments are ignored for mounted data.
+
+Without mounts, a path is sent as its absolute form on the client, which
+is meaningful when the server runs on the same machine (connect_session to
+a server started with `python -m privjail serve --root DIR`).
 """
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
 
 _client_mounts: list[tuple[str, str]] | None = None      # (absolute local L, R), client side
-_server_roots: dict[str, tuple[str, str]] | None = None  # R -> (real dir, canonical name), server side
 
 
 def _under(path: str, root: str) -> bool:
@@ -63,10 +66,14 @@ def set_client_mounts(mounts: list[tuple[str, str]] | None) -> None:
     _client_mounts = list(mounts) if mounts is not None else None
 
 
+def client_mounts_active() -> bool:
+    return _client_mounts is not None
+
+
 def to_request_path(path: str) -> str:
-    if _client_mounts is None:
-        return path
     p = os.path.normpath(os.path.join(os.getcwd(), os.path.expanduser(path)))
+    if _client_mounts is None:
+        return p
     for local, remote in _client_mounts:
         if _under(p, local):
             return _replace_prefix(p, local, remote)
@@ -76,33 +83,12 @@ def to_request_path(path: str) -> str:
 
 # -------------------------------------------------------------- server side
 
-def set_roots(roots: Mapping[str, tuple[str, str]] | None) -> None:
-    """roots: {R: (real directory, canonical name)}"""
-    global _server_roots
-    _server_roots = dict(roots) if roots is not None else None
-
-
-def _match(path: str) -> tuple[str, str, str]:
-    assert _server_roots is not None
+def match_root(path: str, roots: dict[str, tuple[str, str]]) -> tuple[str, str, str, str]:
+    """(R, real directory, canonical name, path relative to R) of the root
+    that contains the requested `path`."""
     if ".." not in path.split("/"):
-        for remote, (real, canon) in _server_roots.items():
-            if _under(path, remote):
-                return remote, real, canon
+        for remote, (real, canon) in roots.items():
+            if _under(path, remote) and path != remote:
+                return remote, real, canon, path[len(remote.rstrip("/")) + 1:]
     raise PermissionError(f"{path!r} is not under a mounted directory; "
-                          f"mounted: {', '.join(_server_roots) or '(none)'}")
-
-
-def resolve(path: str) -> str:
-    """Where to actually open `path`."""
-    if _server_roots is None:
-        return path
-    remote, real, _ = _match(path)
-    return _replace_prefix(path, remote, real)
-
-
-def canonical(path: str) -> str:
-    """The name of `path` for budget accounting."""
-    if _server_roots is None:
-        return path
-    remote, _, canon = _match(path)
-    return _replace_prefix(path, remote, canon)
+                          f"mounted: {', '.join(roots) or '(none)'}")

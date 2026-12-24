@@ -1,0 +1,96 @@
+# Copyright 2026 TOYOTA MOTOR CORPORATION.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from __future__ import annotations
+
+import egrpc
+import numpy as np
+import pandas as pd
+
+from .accountant import post_rule_inherit_accountant
+from .pandas.domain import (
+    BoolCategorical,
+    FloatCategorical,
+    IntCategorical,
+    StringCategorical,
+    bool,
+    float64,
+    int64,
+    nullableBool,
+    nullableFloat64,
+    nullableInt64,
+    nullableString,
+    nullableUInt64,
+    string,
+    uint64,
+)
+from .pandas.series import PrivSeries
+from .runtime import (
+    AlignmentMismatchError,
+    DomainMismatchError,
+    DomainUnboundedError,
+    error,
+    none,
+    ok,
+    some,
+)
+from .runtime import eval_context as _pj_eval_context
+from .scalar import PrivFloat
+from .unit import row
+
+_GINI_EXACT_INT_LIMIT = 1 << 53
+_GINI_INT64_MAX = (1 << 63) - 1
+_GINI_MAX_SCALE_K = 52
+
+# @privjail: def_function "_gini_score_series" PrivJail.Extra.giniScoreSeriesRule egrpc hook=post_rule_inherit_accountant
+
+
+def _check_nonnegative_int(name: str, value: int) -> None:
+    if not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a nonnegative int")
+
+
+def _auto_gini_scale_k(index: PrivSeries) -> int:
+    max_records = index.maxRecords
+    if not isinstance(max_records, some):
+        raise DomainUnboundedError("gini_score requires maxRecords for automatic k")
+
+    n_records = int(max_records.payload)
+    n_envelope = max(1, n_records)
+    # The extracted scorer evaluates count^2 * scale in pandas int64.  The
+    # final score also stays inside the exact float64 integer envelope used
+    # when fixed-point PrivFloat values are materialized.
+    exact_float_scale = _GINI_EXACT_INT_LIMIT // n_envelope
+    int64_intermediate_scale = _GINI_INT64_MAX // (n_envelope * n_envelope)
+    max_scale = min(exact_float_scale, int64_intermediate_scale)
+    if max_scale < 1:
+        raise ValueError(
+            "gini_score cannot choose a safe fixed-point scale for maxRecords"
+        )
+    return min(_GINI_MAX_SCALE_K, max_scale.bit_length() - 1)
+
+
+def _normalize_gini_scale_k(index: PrivSeries, k: int | None) -> int:
+    if k is None:
+        return _auto_gini_scale_k(index)
+    _check_nonnegative_int("k", k)
+    return int(k)
+
+
+def gini_score(index: PrivSeries, target: PrivSeries, k: int | None = None) -> PrivFloat:
+    if not isinstance(index, PrivSeries) or not isinstance(target, PrivSeries):
+        raise TypeError("pj.extra.gini_score requires PrivSeries index and target")
+
+    scale_k = _normalize_gini_scale_k(index, k)
+    return _gini_score_series(index, target, scale_k)

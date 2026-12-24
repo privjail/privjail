@@ -1,0 +1,436 @@
+# Copyright 2026 TOYOTA MOTOR CORPORATION.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from __future__ import annotations
+
+import builtins
+import math
+from numbers import Integral, Real
+from typing import Any
+
+import egrpc
+import numpy as np
+import pandas as pd
+
+import privjail.runtime as privjail
+
+from ..accountant import Accountant, assign_accountant, init_accountant, post_rule_inherit_accountant
+from ..runtime import (
+    AlignmentMismatchError,
+    DomainMismatchError,
+    DomainUnboundedError,
+    error,
+    none,
+    ok,
+    some,
+)
+from ..scalar import PrivInt
+from ..unit import row, series_user
+from .aggregate import AggBound, PrivAggSeries, aggScalarNat, flat
+from .domain import (
+    BoolCategorical,
+    FloatCategorical,
+    FloatRange,
+    IntAny,
+    IntCategorical,
+    IntRange,
+    StringCategorical,
+    ValueDomain,
+    bool,
+    float64,
+    floatInterval,
+    int64,
+    interval,
+    nullableBool,
+    nullableFloat64,
+    nullableInt64,
+    nullableString,
+    nullableUInt64,
+    public_domain_view,
+    string,
+    uint64,
+)
+
+
+def _check_nonnegative_int(name: str, value: int) -> None:
+    if not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a nonnegative int")
+
+
+def _normalize_optional_int(name: str, value: int | none | some[int] | None) -> none | some[int]:
+    if isinstance(value, some):
+        _check_nonnegative_int(name, value.payload)
+        return value
+    if isinstance(value, none):
+        return value
+    if value is None:
+        return none()
+    _check_nonnegative_int(name, value)
+    return some(value)
+
+
+@egrpc.remoteclass
+class PrivSeries:
+    # Verified methods generated from Lean are inserted here by
+    # privjail-lean/extract_privjail_python.lean.
+    # @privjail: def_property "domain" seriesDomainRule egrpc
+    # @privjail: def_property "align" seriesAlignRule egrpc
+    # @privjail: def_property "bound" seriesBoundRule egrpc
+    # @privjail: def_property "maxRecords" seriesMaxRecordsRule egrpc
+    # @privjail: def_property "size" seriesSizeRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_value_counts" valueCountsSeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "sum" sumInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "not_bool" notBoolSeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "__abs__" absInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "__neg__" negInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_astype_int64_from_uint64" castUInt64ToInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_astype_int64_from_bool" castBoolToInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_gt_const" gtConstInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_lt_const" ltConstInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_ge_const" geConstInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_le_const" leConstInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_eq_const" eqConstInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_ne_const" neConstInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_gt_const_uint64" gtConstUInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_lt_const_uint64" ltConstUInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_ge_const_uint64" geConstUInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_le_const_uint64" leConstUInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_eq_const_uint64" eqConstUInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_ne_const_uint64" neConstUInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_eq_const_bool" eqConstBoolSeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_ne_const_bool" neConstBoolSeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_eq_const_string" eqConstStringSeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_ne_const_string" neConstStringSeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_and_const_bool" andConstBoolSeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_or_const_bool" orConstBoolSeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_add_const" addConstInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_sub_const" subConstInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_mul_const" mulConstInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_gt_const_float64" gtConstFloat64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_lt_const_float64" ltConstFloat64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_ge_const_float64" geConstFloat64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_le_const_float64" leConstFloat64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_clip_float64" clipFloat64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_clip_int64" clipInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_between_int64" betweenInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_add_series" addInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_sub_series" subInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_mul_series" mulInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_lt_series" ltInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_le_series" leInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_gt_series" gtInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_ge_series" geInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_eq_series" eqInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_ne_series" neInt64SeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_and_series" andBoolSeriesRule egrpc hook=post_rule_inherit_accountant
+    # @privjail: def_method "_or_series" orBoolSeriesRule egrpc hook=post_rule_inherit_accountant
+
+    def __init__(
+        self,
+        value: pd.Series[Any],
+        domain: ValueDomain,
+        align: int,
+        bound: int | none | some[int] | None,
+        maxRecords: int | none | some[int] | None,
+        unit: row | series_user = row(),
+        *,
+        accountant: Accountant[Any] | None = None,
+    ) -> None:
+        if not isinstance(value, pd.Series):
+            raise TypeError("PrivSeries raw value must be a pd.Series")
+        _check_nonnegative_int("align", align)
+
+        self._value = value
+        self._domain = domain
+        self._align = align
+        self._bound = _normalize_optional_int("bound", bound)
+        if not isinstance(unit, (row, series_user)):
+            raise TypeError("unit must be row() or series_user(...)")
+        self._unit = unit
+        self._maxRecords = _normalize_optional_int("maxRecords", maxRecords)
+        init_accountant(self, accountant)
+
+    @egrpc.property
+    def accountant(self) -> Accountant[Any]:
+        return self._accountant
+
+    @accountant.setter
+    def accountant(self, accountant: Accountant[Any]) -> None:
+        assign_accountant(self, accountant)
+
+    def _get_dummy_ser(self, n_rows: int = 3) -> pd.Series:
+        # Keep REPL display value-redacted. The series name is not currently
+        # verified public metadata in privjail, so it is intentionally omitted.
+        index = list(range(n_rows)) + ["..."]
+        dummy_data = ["***" for _ in range(n_rows)] + ["..."]
+        return pd.Series(dummy_data, index=index)
+
+    def _display_domain(self) -> ValueDomain:
+        fields = getattr(self, "__dict__", {})
+        if "_domain" in fields:
+            return self._domain
+        return self.domain
+
+    def _display_dtype(self) -> str:
+        return public_domain_view(self._display_domain()).dtype
+
+    def __str__(self) -> str:
+        with pd.option_context("display.show_dimensions", False):
+            return self._get_dummy_ser().__str__().replace(
+                "dtype: object",
+                f"dtype: {self._display_dtype()}",
+            )
+
+    def __repr__(self) -> str:
+        with pd.option_context("display.show_dimensions", False):
+            return self._get_dummy_ser().__repr__().replace(
+                "dtype: object",
+                f"dtype: {self._display_dtype()}",
+            )
+
+    def astype(self, dtype: Any) -> PrivSeries:
+        target_is_int64 = (
+            dtype is int64
+            or pd.api.types.pandas_dtype(dtype) == pd.api.types.pandas_dtype("int64")
+        )
+        if not target_is_int64:
+            raise TypeError(
+                f"PrivSeries.astype: target {dtype!r} is not backed by a verified rule"
+            )
+        if self.domain.kind == "uint64":
+            return self._astype_int64_from_uint64()
+        if self.domain.kind == "bool":
+            return self._astype_int64_from_bool()
+        if self.domain.kind == "int64":
+            return self
+        raise DomainMismatchError()
+
+    def _integer_const_rhs(self, other: Any) -> int:
+        if isinstance(other, builtins.bool) or not isinstance(other, Integral):
+            raise TypeError("PrivSeries const comparison requires an integer RHS")
+        return int(other)
+
+    def _int64_const_rhs(self, other: Any) -> int:
+        if self.domain.kind != "int64":
+            raise DomainMismatchError()
+        value = self._integer_const_rhs(other)
+        if value < -(2**63) or value > 2**63 - 1:
+            raise ValueError("PrivSeries int64 const operation requires an Int64 RHS")
+        return value
+
+    def _uint64_const_rhs(self, other: Any) -> int:
+        if self.domain.kind != "uint64":
+            raise DomainMismatchError()
+        value = self._integer_const_rhs(other)
+        if value < 0:
+            raise ValueError("PrivSeries uint64 const comparison requires a nonnegative RHS")
+        if value > 2**64 - 1:
+            raise ValueError("PrivSeries uint64 const comparison requires a UInt64 RHS")
+        return value
+
+    def _bool_const_rhs(self, other: Any) -> bool:
+        if self.domain.kind != "bool":
+            raise DomainMismatchError()
+        if not isinstance(other, builtins.bool):
+            raise TypeError("PrivSeries bool const operation requires a bool RHS")
+        return other
+
+    def _float64_const_rhs(self, other: Any) -> float:
+        if self.domain.kind != "float64":
+            raise DomainMismatchError()
+        if isinstance(other, builtins.bool) or not isinstance(other, Real):
+            raise TypeError("PrivSeries float64 const comparison requires a numeric RHS")
+        value = float(other)
+        if not math.isfinite(value):
+            raise ValueError("PrivSeries float64 const comparison requires a finite RHS")
+        return value
+
+    def _string_const_rhs(self, other: Any) -> str:
+        if self.domain.kind != "string":
+            raise DomainMismatchError()
+        if not isinstance(other, str):
+            raise TypeError("PrivSeries string const comparison requires a string RHS")
+        return other
+
+    def _series_rhs(self, other: Any) -> PrivSeries:
+        if not isinstance(other, PrivSeries):
+            raise TypeError("PrivSeries binary operation requires a PrivSeries RHS")
+        return other
+
+    def clip(self, lower: Any, upper: Any) -> PrivSeries:
+        if self.domain.kind == "int64":
+            return self._clip_int64(
+                self._int64_const_rhs(lower),
+                self._int64_const_rhs(upper),
+            )
+        if self.domain.kind == "float64":
+            return self._clip_float64(
+                self._float64_const_rhs(lower),
+                self._float64_const_rhs(upper),
+            )
+        raise DomainMismatchError()
+
+    def between(self, left: Any, right: Any) -> PrivSeries:
+        if self.domain.kind != "int64":
+            raise DomainMismatchError()
+        return self._between_int64(
+            self._int64_const_rhs(left),
+            self._int64_const_rhs(right),
+        )
+
+    @property
+    def shape(self) -> tuple[PrivInt]:
+        return (self.size,)
+
+    @property
+    def ndim(self) -> int:
+        return 1
+
+    def mean(self, eps: float) -> float:
+        eps_each = eps / 2
+        return self.sum().reveal(eps=eps_each) / self.shape[0].reveal(eps=eps_each)
+
+    def value_counts(
+        self,
+        normalize: bool = False,
+        sort: bool = False,
+        ascending: bool = False,
+        bins: int | None = None,
+        dropna: bool = True,
+    ) -> PrivAggSeries:
+        # The verified rule returns counts in categorical domain order,
+        # matching pandas `value_counts(sort=False)`. Other pandas modes
+        # need separate verified rules before they can be exposed.
+        if normalize is not False:
+            raise NotImplementedError("privjail.value_counts currently supports normalize=False only")
+        if sort is not False:
+            raise NotImplementedError("privjail.value_counts currently supports sort=False only")
+        if ascending is not False:
+            raise NotImplementedError("privjail.value_counts currently supports ascending=False only")
+        if bins is not None:
+            raise NotImplementedError("privjail.value_counts currently does not support bins")
+        if dropna is not True:
+            raise NotImplementedError("privjail.value_counts currently supports dropna=True only")
+        return self._value_counts()
+
+    def __add__(self, other: Any) -> PrivSeries:
+        if isinstance(other, PrivSeries):
+            return self._add_series(other)
+        return self._add_const(self._int64_const_rhs(other))
+
+    def __radd__(self, other: Any) -> PrivSeries:
+        return self._add_const(self._int64_const_rhs(other))
+
+    def __sub__(self, other: Any) -> PrivSeries:
+        if isinstance(other, PrivSeries):
+            return self._sub_series(other)
+        return self._sub_const(self._int64_const_rhs(other))
+
+    def __mul__(self, other: Any) -> PrivSeries:
+        if isinstance(other, PrivSeries):
+            return self._mul_series(other)
+        return self._mul_const(self._int64_const_rhs(other))
+
+    def __rmul__(self, other: Any) -> PrivSeries:
+        return self._mul_const(self._int64_const_rhs(other))
+
+    def __gt__(self, other: int | bool | str | float | PrivSeries) -> PrivSeries:
+        if isinstance(other, PrivSeries):
+            return self._gt_series(other)
+        if self.domain.kind == "int64":
+            return self._gt_const(self._int64_const_rhs(other))
+        if self.domain.kind == "uint64":
+            return self._gt_const_uint64(self._uint64_const_rhs(other))
+        if self.domain.kind == "float64":
+            return self._gt_const_float64(self._float64_const_rhs(other))
+        raise DomainMismatchError()
+
+    def __lt__(self, other: int | bool | str | float | PrivSeries) -> PrivSeries:
+        if isinstance(other, PrivSeries):
+            return self._lt_series(other)
+        if self.domain.kind == "int64":
+            return self._lt_const(self._int64_const_rhs(other))
+        if self.domain.kind == "uint64":
+            return self._lt_const_uint64(self._uint64_const_rhs(other))
+        if self.domain.kind == "float64":
+            return self._lt_const_float64(self._float64_const_rhs(other))
+        raise DomainMismatchError()
+
+    def __ge__(self, other: int | bool | str | float | PrivSeries) -> PrivSeries:
+        if isinstance(other, PrivSeries):
+            return self._ge_series(other)
+        if self.domain.kind == "int64":
+            return self._ge_const(self._int64_const_rhs(other))
+        if self.domain.kind == "uint64":
+            return self._ge_const_uint64(self._uint64_const_rhs(other))
+        if self.domain.kind == "float64":
+            return self._ge_const_float64(self._float64_const_rhs(other))
+        raise DomainMismatchError()
+
+    def __le__(self, other: int | bool | str | float | PrivSeries) -> PrivSeries:
+        if isinstance(other, PrivSeries):
+            return self._le_series(other)
+        if self.domain.kind == "int64":
+            return self._le_const(self._int64_const_rhs(other))
+        if self.domain.kind == "uint64":
+            return self._le_const_uint64(self._uint64_const_rhs(other))
+        if self.domain.kind == "float64":
+            return self._le_const_float64(self._float64_const_rhs(other))
+        raise DomainMismatchError()
+
+    def __eq__(self, other: int | bool | str | float | PrivSeries) -> PrivSeries:  # type: ignore[override]
+        if isinstance(other, PrivSeries):
+            return self._eq_series(other)
+        if self.domain.kind == "int64":
+            return self._eq_const(self._int64_const_rhs(other))
+        if self.domain.kind == "uint64":
+            return self._eq_const_uint64(self._uint64_const_rhs(other))
+        if self.domain.kind == "bool":
+            return self._eq_const_bool(self._bool_const_rhs(other))
+        if self.domain.kind == "string":
+            return self._eq_const_string(self._string_const_rhs(other))
+        raise DomainMismatchError()
+
+    def __ne__(self, other: int | bool | str | float | PrivSeries) -> PrivSeries:  # type: ignore[override]
+        if isinstance(other, PrivSeries):
+            return self._ne_series(other)
+        if self.domain.kind == "int64":
+            return self._ne_const(self._int64_const_rhs(other))
+        if self.domain.kind == "uint64":
+            return self._ne_const_uint64(self._uint64_const_rhs(other))
+        if self.domain.kind == "bool":
+            return self._ne_const_bool(self._bool_const_rhs(other))
+        if self.domain.kind == "string":
+            return self._ne_const_string(self._string_const_rhs(other))
+        raise DomainMismatchError()
+
+    def __and__(self, other: bool | PrivSeries) -> PrivSeries:
+        if isinstance(other, PrivSeries):
+            return self._and_series(other)
+        return self._and_const_bool(self._bool_const_rhs(other))
+
+    def __rand__(self, other: Any) -> PrivSeries:
+        if isinstance(other, PrivSeries):
+            return other._and_series(self)
+        return self._and_const_bool(self._bool_const_rhs(other))
+
+    def __or__(self, other: bool | PrivSeries) -> PrivSeries:
+        if isinstance(other, PrivSeries):
+            return self._or_series(other)
+        return self._or_const_bool(self._bool_const_rhs(other))
+
+    def __ror__(self, other: Any) -> PrivSeries:
+        if isinstance(other, PrivSeries):
+            return other._or_series(self)
+        return self._or_const_bool(self._bool_const_rhs(other))

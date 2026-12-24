@@ -1,8 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 
-mkdir -p data
-cd data/
+script_dir=$(cd "$(dirname "$0")" && pwd)
+mkdir -p "$script_dir/data"
+cd "$script_dir/data"
 
 curl -L -o adult.zip https://www.kaggle.com/api/v1/datasets/download/wenruliu/adult-income-dataset
 unzip adult.zip

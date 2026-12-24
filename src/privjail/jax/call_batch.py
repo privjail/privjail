@@ -21,8 +21,8 @@ from typing import Any, Callable
 import egrpc
 import jax
 
-from ..array_base import SensitiveDimInt
-from ..prisoner import Prisoner
+from .array_base import SensitiveDimInt
+from .prisoner import Prisoner
 from ..util import DPError
 from .array import PrivArray, SensitiveArray
 
