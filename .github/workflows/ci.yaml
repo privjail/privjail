@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  LEAN_TESTS: >-
+    test/test_extractor_correctness.py
+    test/test_primitive_audit.py
+    test/test_raw_pandas_boundary.py
+    test/test_raw_ndarray_boundary.py
+    test/test_extractor_derived.py
+    test/test_program_extraction.py
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync
+      # Tests that need the Lean build run in the lean job.
+      - run: uv run pytest -v $(printf -- '--ignore=%s ' $LEAN_TESTS)
+
+  lean:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: privjail-lean
+          test: false
+      - name: Check that the extracted Python is up to date
+        working-directory: privjail-lean
+        run: |
+          lake env lean extract_privjail_python.lean
+          git diff --exit-code
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync
+      - run: uv run pytest -v $LEAN_TESTS

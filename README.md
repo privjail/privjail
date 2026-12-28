@@ -1,5 +1,10 @@
 # PrivJail
 
+[![CI](https://github.com/privjail/privjail/actions/workflows/ci.yaml/badge.svg)](https://github.com/privjail/privjail/actions/workflows/ci.yaml)
+[![PyPI](https://img.shields.io/pypi/v/privjail)](https://pypi.org/project/privjail/)
+[![Python](https://img.shields.io/pypi/pyversions/privjail)](https://pypi.org/project/privjail/)
+[![License](https://img.shields.io/pypi/l/privjail)](https://github.com/privjail/privjail/blob/main/LICENSE)
+
 PrivJail enforces differential privacy in Python.
 
 **Warning: this project is in development and is not recommended for production use.**
