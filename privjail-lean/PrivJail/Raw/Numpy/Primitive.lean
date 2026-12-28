@@ -226,14 +226,18 @@ def RawNDArray.swapAxes01 (x : RawNDArray α) [Inhabited α] : RawNDArray α :=
 /-! ### Elementwise float scalar/map primitives
 
 `np.maximum(x, a)` selects the first NaN operand, otherwise the second NaN
-operand, and gives positive zero precedence when both operands are zero. The
-Lean cell function mirrors those observable rules before ordinary comparison.
+operand. Its result for two zeros of opposite sign depends on the platform
+(positive zero on arm64, the second operand on x86-64), so the mapping
+computes `x + a` for zero pairs, which gives positive zero precedence on
+every platform. The Lean cell function mirrors those rules before ordinary
+comparison. The float max reductions below likewise return positive zero
+when the maximum is zero and some maximal cell is positive zero.
 `exp` and `softmax` carry the weakened value contract (libm/numpy
 transcendentals are not correctly-rounded-identical to Lean's): values are
 utility-only; outputs are claim-free except softmax's defining-property
 declarations. -/
 
-@[python_prim_inline "np.maximum({1}, {0})"]
+@[python_prim_inline "(lambda x, a: np.where((x == 0) & (a == 0), x + a, np.maximum(x, a)))({1}, {0})"]
 def RawNDArray.maxConstFloat (a : Float) (x : RawNDArray Float) :
     RawNDArray Float :=
   x.map (fun v =>
@@ -583,7 +587,7 @@ def RawNDArray.gtConstRowsFloat (rows : RawNDArray Float) (C : Float) :
     RawNDArray Bool :=
   rows.map (fun v => decide (C < v))
 
-@[python_prim_inline "{0}.max(axis=1, initial=-np.inf)"]
+@[python_prim_inline "(lambda x: (lambda m: np.where(m == 0, np.where(np.any((x == 0) & ~np.signbit(x), axis=1), 0.0, -0.0), m))(x.max(axis=1, initial=-np.inf)))({0})"]
 def RawNDArray.maxRowsFloat (x : RawNDArray Float) : RawNDArray Float :=
   match x.shape with
   | n :: inner =>
@@ -648,7 +652,7 @@ waist. The axis-0 structure, one output row per input row, is the part
 the proofs rely on. This stays a primitive because `@` is the public
 numpy matrix-multiply API boundary. -/
 
-@[python_prim_inline "{0}.max(axis=1, keepdims=True, initial=-np.inf)"]
+@[python_prim_inline "(lambda x: (lambda m: np.where(m == 0, np.where(np.any((x == 0) & ~np.signbit(x), axis=1, keepdims=True), 0.0, -0.0), m))(x.max(axis=1, keepdims=True, initial=-np.inf)))({0})"]
 def RawNDArray.rowMaxsKeepdimsFloat (x : RawNDArray Float) : RawNDArray Float :=
   x.mapAxis0 1 RawNDArray.rowMaxKeepdimFloat
 
@@ -814,7 +818,7 @@ def int64FromIntList (xs : List Int) : RawNDArray Int64 :=
 end NDArrayListPrim
 
 /-- Cell-wise max normalized to a Python float scalar. -/
-@[python_prim_inline "float({0}.max(initial=-np.inf))"]
+@[python_prim_inline "float((lambda x: (lambda m: (0.0 if np.any((x == 0) & ~np.signbit(x)) else -0.0) if m == 0 else m)(x.max(initial=-np.inf)))({0}))"]
 def RawNDArray.maxFloatCells (x : RawNDArray Float) : Float :=
   x.maxFloatCellsModel
 

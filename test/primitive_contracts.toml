@@ -357,13 +357,14 @@ members = ["PrivJail.RawNDArray.matMulRowsFloat"]
 [profile.ndarray_float_max_total]
 contract = "intentional_fused_boundary"
 coverage = "boundary"
-rationale = "RawNDArray.maxFloatCells is an explicit ndarray-to-Python-float reduction: ndarray.max(initial=-inf) makes empty input total, numpy selects NaN/infinity/signed-zero results, and float normalizes the numpy scalar. Lean matches those observables but canonicalizes NaN payloads, so payload identity is not claimed."
+rationale = "RawNDArray.maxFloatCells is an explicit ndarray-to-Python-float reduction: ndarray.max(initial=-inf) makes empty input total, numpy selects NaN/infinity results, a zero maximum is set to positive zero exactly when some maximal cell is positive zero (numpy leaves that sign platform-dependent), and float normalizes the numpy scalar. Lean matches those observables but canonicalizes NaN payloads, so payload identity is not claimed."
 members = ["PrivJail.RawNDArray.maxFloatCells"]
 
 [profile.ndarray_float_maximum_scalar]
 contract = "exact_raw_api"
 coverage = "profile"
-exactness = "np.maximum and the Lean cell rule select the source operand when it is NaN, otherwise the scalar when it is NaN, give positive zero precedence for mixed signed-zero operands, and otherwise select the same ordered maximum while preserving shape and float64 dtype."
+exactness = "np.maximum and the Lean cell rule select the source operand when it is NaN, otherwise the scalar when it is NaN, and otherwise select the same ordered maximum while preserving shape and float64 dtype. For two zero operands the template uses x + a, which gives positive zero precedence like the Lean rule."
+rationale = "np.maximum returns a platform-dependent sign for mixed signed-zero operands (positive zero on arm64, the second operand on x86-64), so the where/add correction for zero pairs is part of this boundary; the lambda only binds each operand once."
 members = ["PrivJail.RawNDArray.maxConstFloat"]
 
 [profile.ndarray_float_mul_to_int64]
@@ -412,7 +413,8 @@ members = ["PrivJail.RawNDArray.rowSumsKeepdimsFloat"]
 [profile.ndarray_float_row_max_reduction]
 contract = "numerical_refinement"
 coverage = "boundary"
-refinement = "rowMaxsFloat flattens records and maxRowsKeepdimsFloat64NDArrayImpl admits nonempty rank-two rows; numpy max(initial=-inf) preserves row count, returns one value per row, and is trusted for NaN/infinity/signed-zero selection without NaN payload identity."
+refinement = "rowMaxsFloat flattens records and maxRowsKeepdimsFloat64NDArrayImpl admits nonempty rank-two rows; numpy max(initial=-inf) preserves row count, returns one value per row, and is trusted for NaN/infinity selection without NaN payload identity. A zero row maximum is set to positive zero exactly when some maximal cell in the row is positive zero, matching the Lean fold."
+rationale = "numpy max returns a platform-dependent sign for a zero maximum over mixed signed zeros, so the where/signbit correction is part of this boundary; the lambdas only bind the input and the raw maximum once."
 precondition_evidence = ["guard:PrivJail.RawNDArray.rowMaxsFloat", "guard:PrivJail.maxRowsKeepdimsFloat64NDArrayImpl"]
 members = ["PrivJail.RawNDArray.maxRowsFloat", "PrivJail.RawNDArray.rowMaxsKeepdimsFloat"]
 
@@ -1466,8 +1468,9 @@ profile = "ndarray_scalar_bool_all"
 [[group.boundary]]
 declaration = "PrivJail.RawNDArray.maxFloatCells"
 kind = "python_prim_inline"
-operation = "float({0}.max(initial=-np.inf))"
+operation = "float((lambda x: (lambda m: (0.0 if np.any((x == 0) & ~np.signbit(x)) else -0.0) if m == 0 else m)(x.max(initial=-np.inf)))({0}))"
 profile = "ndarray_float_max_total"
+reviewed_risks = ["lambda", "multi_operation"]
 
 [[group.boundary]]
 declaration = "PrivJail.RawNDArray.sumFloatCells"
@@ -1755,8 +1758,9 @@ profile = "ndarray_float_matrix_multiply"
 [[group.boundary]]
 declaration = "PrivJail.RawNDArray.maxConstFloat"
 kind = "python_prim_inline"
-operation = "np.maximum({1}, {0})"
+operation = "(lambda x, a: np.where((x == 0) & (a == 0), x + a, np.maximum(x, a)))({1}, {0})"
 profile = "ndarray_float_maximum_scalar"
+reviewed_risks = ["lambda", "multi_operation"]
 
 [[group.boundary]]
 declaration = "PrivJail.RawNDArray.maxConstRowsInt"
@@ -1767,8 +1771,9 @@ profile = "ndarray_native_int_row_algorithm"
 [[group.boundary]]
 declaration = "PrivJail.RawNDArray.maxRowsFloat"
 kind = "python_prim_inline"
-operation = "{0}.max(axis=1, initial=-np.inf)"
+operation = "(lambda x: (lambda m: np.where(m == 0, np.where(np.any((x == 0) & ~np.signbit(x), axis=1), 0.0, -0.0), m))(x.max(axis=1, initial=-np.inf)))({0})"
 profile = "ndarray_float_row_max_reduction"
+reviewed_risks = ["lambda", "multi_operation"]
 
 [[group.boundary]]
 declaration = "PrivJail.RawNDArray.mulConstFloat"
@@ -1837,8 +1842,9 @@ profile = "ndarray_same_size_reshape"
 [[group.boundary]]
 declaration = "PrivJail.RawNDArray.rowMaxsKeepdimsFloat"
 kind = "python_prim_inline"
-operation = "{0}.max(axis=1, keepdims=True, initial=-np.inf)"
+operation = "(lambda x: (lambda m: np.where(m == 0, np.where(np.any((x == 0) & ~np.signbit(x), axis=1, keepdims=True), 0.0, -0.0), m))(x.max(axis=1, keepdims=True, initial=-np.inf)))({0})"
 profile = "ndarray_float_row_max_reduction"
+reviewed_risks = ["lambda", "multi_operation"]
 
 [[group.boundary]]
 declaration = "PrivJail.RawNDArray.rowSelfDotInt64"

@@ -1180,7 +1180,7 @@ class PrivNDArray:
                 case some(val):
                     match self._domain:
                         case ndDomainFloat64(finite, linf_q, l1_q, l2_q):
-                            return PrivNDArray(storage=self._storage.value.max(axis=1, keepdims=True, initial=-np.inf), pshape=[record(), shapeFixed(1)], align=self._align, bound=self._bound, domain=ndDomainFloat64(False, none(), none(), none()), maxRecords=self._maxRecords)
+                            return PrivNDArray(storage=(lambda x: (lambda m: np.where(m == 0, np.where(np.any((x == 0) & ~np.signbit(x), axis=1, keepdims=True), 0.0, -0.0), m))(x.max(axis=1, keepdims=True, initial=-np.inf)))(self._storage.value), pshape=[record(), shapeFixed(1)], align=self._align, bound=self._bound, domain=ndDomainFloat64(False, none(), none(), none()), maxRecords=self._maxRecords)
                         case ndDomainInt64(linf_q, l1_q, l2_q):
                             raise DomainMismatchError()
                         case ndDomainUInt64(linf_q):
@@ -1279,7 +1279,7 @@ class PrivNDArray:
             a = x1
             match v._domain:
                 case ndDomainFloat64(finite, linf_q, l1_q, l2_q):
-                    return PrivNDArray(storage=np.maximum(v._storage.value, a), pshape=v._pshape, align=v._align, bound=v._bound, domain=ndDomainFloat64(False, none(), none(), none()), maxRecords=v._maxRecords)
+                    return PrivNDArray(storage=(lambda x, a: np.where((x == 0) & (a == 0), x + a, np.maximum(x, a)))(v._storage.value, a), pshape=v._pshape, align=v._align, bound=v._bound, domain=ndDomainFloat64(False, none(), none(), none()), maxRecords=v._maxRecords)
                 case ndDomainInt64(linf_q, l1_q, l2_q):
                     raise DomainMismatchError()
                 case ndDomainUInt64(linf_q):
