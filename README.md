@@ -121,6 +121,15 @@ lake env lean extract_privjail_python.lean
 The generated Python is checked into `src/privjail`; templates and Lean
 definitions are the source of truth for new verified operations.
 
+## Reference
+
+PrivJail is described in the following paper, which appears at SIGMOD 2027:
+
+> Shumpei Shiina, Sho Nakatani, Takumi Hiraoka, and Kenjiro Taura.
+> PrivJail: Toward Verified Differential Privacy in Pythonic Data Processing.
+> *Proc. ACM Manag. Data* 5, 1 (SIGMOD), Article 47 (February 2027).
+> https://doi.org/10.1145/3875399
+
 ## License
 
 This project is licensed under the Apache License 2.0; see [LICENSE](LICENSE).
